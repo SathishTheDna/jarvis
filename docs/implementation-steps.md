@@ -4,6 +4,16 @@
 > code for the current checkpoint, then **stops**. You run the verification, commit, and give an
 > explicit **green light** before the next checkpoint begins. No checkpoint may be skipped or merged.
 >
+> **NEVER commit to Git automatically.** The agent must **not** run `git commit`, `git add … && commit`,
+> `git push`, or any other command that creates or publishes a commit. Committing is a **manual step the
+> user performs**. The agent may *prepare* the exact commit message (see each checkpoint's **Commit**
+> line) and may show `git status`/`git diff`, but the human always runs the commit itself.
+>
+> **Read the docs before every checkpoint.** Before starting any checkpoint task, the agent must review
+> **all** of the project docs — especially [implementation-steps.md](implementation-steps.md) (the plan)
+> and [implementation-log.md](implementation-log.md) (the running audit trail) — plus the source specs
+> below, so the work stays consistent with what came before.
+>
 > **Source docs:** [jarvis-description.md](jarvis-description.md) (spec),
 > [jarvis-app-description.md](jarvis-app-description.md) (Host plan),
 > [supabase-description.md](supabase-description.md) (DB tier).

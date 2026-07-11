@@ -109,3 +109,35 @@
     satisfy CP2's "grant triggers exist" goal — grants fire automatically on admin promotion.
   * Migrations are applied manually via `psql` (Studio SQL editor / `docker exec`), not through an
     auto-run init mount, matching the plan's "run against the DB" verification step.
+
+---
+
+### Checkpoint 3: Next.js app scaffold
+* **What was built:**
+  * Scaffolded the Host app into `jarvis-app/` with `pnpm create next-app` — TypeScript, App Router,
+    Tailwind CSS v4, ESLint, no `src/` dir, import alias `@/*`, pnpm as the package manager. Produced
+    `app/`, `public/`, `next.config.ts`, `tsconfig.json`, `eslint.config.mjs`, `postcss.config.mjs`,
+    `package.json`, and `pnpm-lock.yaml`.
+  * Added the Phase-1 runtime dependencies: `ai` (Vercel AI SDK, v7.0.20), `@ai-sdk/mcp`,
+    `@openrouter/ai-sdk-provider`, `@supabase/supabase-js`, `@supabase/ssr`, `zod`, `mammoth`, `xlsx`.
+    `@types/node` is present as a dev dependency (added by the scaffold).
+  * Initialized `shadcn/ui` (`npx shadcn init` with defaults / base registry) — wrote
+    `components.json`, `components/ui/button.tsx`, `lib/utils.ts`, and injected the theme CSS variables
+    into `app/globals.css`.
+  * Pinned Node LTS: `.nvmrc` = `24.15.0` and `package.json` `engines.node` = `>=24.15.0`.
+  * **Verified:** `node -v` (`v24.15.0`) matches `.nvmrc`; `pnpm build` compiled and prerendered all
+    routes successfully; `pnpm lint` reported no problems; `pnpm dev` came up on
+    `http://localhost:3000` and the homepage returned HTTP 200 (title "Create Next App").
+* **Issues faced:**
+  * `pnpm create next-app` aborted its install on pnpm 11 because native build scripts (`sharp`,
+    `unrs-resolver`) are blocked by default (`ERR_PNPM_IGNORED_BUILDS`). Resolved by allowing them in
+    `pnpm-workspace.yaml` via the pnpm-11 `allowBuilds:` map (`sharp: true`, `unrs-resolver: true`),
+    then re-running `pnpm install` so the build scripts ran and install exited cleanly. Note: the
+    older `onlyBuiltDependencies` list did **not** take effect on this pnpm version — the `allowBuilds`
+    map is the correct mechanism.
+* **Deviations:**
+  * **Node pinned to 24.15.0 (current LTS "Krypton"), not 22.** The installed toolchain is Node 24
+    LTS, so `.nvmrc`/`engines` target it rather than the previous 22 LTS line.
+  * **`shadcn init` run with `--defaults`** (base registry, neutral defaults) instead of an
+    interactive prompt, to keep the scaffold reproducible/non-interactive.
+  * **Turbopack** is the default builder for `next dev`/`next build` in Next.js 16 (used as-is).
