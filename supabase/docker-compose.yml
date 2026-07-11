@@ -1,0 +1,276 @@
+# =============================================================================
+# Project Jarvis — Central Supabase stack (self-hosted, HS256)
+# -----------------------------------------------------------------------------
+# Identity (GoTrue + mandatory TOTP MFA) + registry/RBAC (Postgres 17 + pgvector)
+# + PostgREST data plane + Storage + Studio, all behind the Kong API gateway.
+#
+# Host entry points:
+#   - Kong  (public API)  -> http://localhost:${KONG_HTTP_PORT}   (default 54321)
+#   - Studio (admin GUI)  -> http://localhost:${STUDIO_PORT}      (default 54323)
+#
+# Secrets live in supabase/.env (git-ignored). See supabase/.env.example.
+# SearXNG + the web-search MCP server + its own Postgres are added later
+# (CP8 / CP9) into this same compose file so they share this network.
+# =============================================================================
+
+name: jarvis-supabase
+
+services:
+  # ---------------------------------------------------------------------------
+  # Postgres 17 + pgvector — the central relational engine (identity/registry/RBAC).
+  # pgvector is installed but the CENTRAL db holds no document vectors.
+  # ---------------------------------------------------------------------------
+  db:
+    image: supabase/postgres:17.6.1.143
+    container_name: jarvis-db
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT_HOST:-54322}:5432"
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_PORT: 5432
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Consumed by the init scripts (zzz-*.sql) below.
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRY: ${JWT_EXPIRY}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./db/01-jwt.sql:/docker-entrypoint-initdb.d/zzz-01-jwt.sql:ro
+      - ./db/02-roles.sql:/docker-entrypoint-initdb.d/zzz-02-roles.sql:ro
+      - ./db/03-realtime.sql:/docker-entrypoint-initdb.d/zzz-03-realtime.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+
+  # ---------------------------------------------------------------------------
+  # GoTrue — email/password auth + mandatory TOTP MFA (aal2) + short JWT expiry.
+  # ---------------------------------------------------------------------------
+  auth:
+    image: supabase/gotrue:v2.192.0
+    container_name: jarvis-auth
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL}
+
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
+
+      GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_URI_ALLOW_LIST: "*"
+      GOTRUE_DISABLE_SIGNUP: "false"
+
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: ${JWT_EXPIRY}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+
+      # Email sign-up (local dev: auto-confirm, no SMTP server required).
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_SMS_AUTOCONFIRM: "true"
+
+      # Mandatory TOTP MFA (aal2). Phone MFA stays disabled.
+      GOTRUE_MFA_ENABLED: ${GOTRUE_MFA_ENABLED}
+      GOTRUE_MFA_TOTP_ENROLL_ENABLED: ${GOTRUE_MFA_TOTP_ENROLL_ENABLED}
+      GOTRUE_MFA_TOTP_VERIFY_ENABLED: ${GOTRUE_MFA_TOTP_VERIFY_ENABLED}
+      GOTRUE_MFA_MAX_ENROLLED_FACTORS: "10"
+
+      # Refresh-token rotation with reuse detection (Q6).
+      GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED: ${GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED}
+      GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: ${GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL}
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ---------------------------------------------------------------------------
+  # PostgREST — the RESTful data plane. Connects as `authenticator` and switches
+  # to anon/authenticated/service_role per the JWT `role` claim (RLS enforced).
+  # ---------------------------------------------------------------------------
+  rest:
+    image: postgrest/postgrest:v14.14
+    container_name: jarvis-rest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET}
+      PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY}
+    command: ["postgrest"]
+
+  # ---------------------------------------------------------------------------
+  # Realtime — change streams (available; optional for Phase 1).
+  # ---------------------------------------------------------------------------
+  realtime:
+    image: supabase/realtime:v2.112.10
+    container_name: jarvis-realtime
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: 4000
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY}
+      API_JWT_SECRET: ${JWT_SECRET}
+      METRICS_JWT_SECRET: ${JWT_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+
+  # ---------------------------------------------------------------------------
+  # Storage API — file storage backing Studio's file browsing.
+  # ---------------------------------------------------------------------------
+  storage:
+    image: supabase/storage-api:v1.66.2
+    container_name: jarvis-storage
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started
+      imgproxy:
+        condition: service_started
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      POSTGREST_URL: http://rest:3000
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
+      FILE_SIZE_LIMIT: 52428800
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      GLOBAL_S3_BUCKET: stub
+      ENABLE_IMAGE_TRANSFORMATION: "true"
+      IMGPROXY_URL: http://imgproxy:5001
+    volumes:
+      - storage-data:/var/lib/storage
+
+  # ---------------------------------------------------------------------------
+  # imgproxy — image transformations for Storage.
+  # ---------------------------------------------------------------------------
+  imgproxy:
+    image: darthsim/imgproxy:v3.8.0
+    container_name: jarvis-imgproxy
+    restart: unless-stopped
+    environment:
+      IMGPROXY_BIND: ":5001"
+      IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
+      IMGPROXY_USE_ETAG: "true"
+      IMGPROXY_ENABLE_WEBP_DETECTION: "true"
+    volumes:
+      - storage-data:/var/lib/storage:ro
+
+  # ---------------------------------------------------------------------------
+  # postgres-meta — schema introspection API used by Studio.
+  # ---------------------------------------------------------------------------
+  meta:
+    image: supabase/postgres-meta:v0.96.6
+    container_name: jarvis-meta
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: ${POSTGRES_DB:-postgres}
+      PG_META_DB_USER: supabase_admin
+      PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
+
+  # ---------------------------------------------------------------------------
+  # Kong — the single public API gateway (auth/rest/realtime/storage/meta).
+  # ---------------------------------------------------------------------------
+  kong:
+    image: kong:2.8.1
+    container_name: jarvis-kong
+    restart: unless-stopped
+    depends_on:
+      auth:
+        condition: service_started
+      rest:
+        condition: service_started
+    ports:
+      - "${KONG_HTTP_PORT:-54321}:8000"
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+      KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
+      KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
+    volumes:
+      - ./kong/kong.yml:/home/kong/kong.yml:ro
+
+  # ---------------------------------------------------------------------------
+  # Studio — admin GUI (browse tables/files, promote the first admin manually).
+  # ---------------------------------------------------------------------------
+  studio:
+    image: supabase/studio:2026.07.07-sha-a6a04f2
+    container_name: jarvis-studio
+    restart: unless-stopped
+    depends_on:
+      meta:
+        condition: service_started
+      kong:
+        condition: service_started
+    ports:
+      - "${STUDIO_PORT:-54323}:3000"
+    environment:
+      STUDIO_PG_META_URL: http://meta:8080
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      DEFAULT_ORGANIZATION_NAME: ${STUDIO_DEFAULT_ORGANIZATION:-Jarvis}
+      DEFAULT_PROJECT_NAME: ${STUDIO_DEFAULT_PROJECT:-Jarvis}
+      SUPABASE_URL: http://kong:8000
+      SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      LOGFLARE_PRIVATE_ACCESS_TOKEN: ""
+      LOGFLARE_URL: ""
+      NEXT_PUBLIC_ENABLE_LOGS: "false"
+      NEXT_ANALYTICS_BACKEND_PROVIDER: postgres
+    healthcheck:
+      test:
+        - "CMD"
+        - "node"
+        - "-e"
+        - "const h=process.env.HOSTNAME||'127.0.0.1';require('http').get('http://'+h+':3000/api/platform/profile',(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+volumes:
+  db-data:
+  storage-data:

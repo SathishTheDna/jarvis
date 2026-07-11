@@ -1,0 +1,78 @@
+# Implementation Log — Project Jarvis
+
+> Continuous audit trail of the checkpoint-by-checkpoint build (see
+> [implementation-steps.md](implementation-steps.md)). One entry is appended at the end of every
+> checkpoint, before pausing for green-light confirmation.
+
+---
+
+### Checkpoint 0: Repository baseline, `.gitignore`, docs
+* **What was built:** No new code — verification of the existing baseline. Confirmed the root
+  `.gitignore` plus per-folder `.gitignore`s in `jarvis-app/`, `supabase/`, and `mcp-servers/` all
+  exist and ignore secrets/runtime data. Confirmed all five planning docs are present in `docs/`
+  (`jarvis-description.md`, `jarvis-app-description.md`, `supabase-description.md`,
+  `implementation-steps.md`, `temp-claude-questions-and-answers.md`). Ran `git status`
+  (working tree clean) and `git check-ignore -v supabase/.env` (matched `supabase/.gitignore:4:.env`,
+  proving secrets are ignored).
+* **Issues faced:** None.
+* **Deviations:** None. The repo was already at the CP0 baseline, so no `chore: repo baseline...`
+  commit was needed (nothing to stage).
+
+---
+
+### Checkpoint 1: Central Supabase stack
+* **What was built:**
+  * `supabase/docker-compose.yml` — full self-hosted stack (compose project `jarvis-supabase`):
+    Postgres 17 + pgvector, GoTrue (auth), PostgREST (rest), Realtime, Storage API + imgproxy,
+    postgres-meta, Kong API gateway, and Studio. GoTrue configured for mandatory TOTP MFA
+    (`GOTRUE_MFA_ENABLED` / `GOTRUE_MFA_TOTP_ENROLL_ENABLED` / `..._VERIFY_ENABLED`),
+    `JWT_EXPIRY=3600`, and refresh-token rotation + reuse detection.
+  * `supabase/kong/kong.yml` — declarative (DB-less) Kong routes for auth/rest/graphql/realtime/
+    storage/meta.
+  * `supabase/db/01-jwt.sql`, `supabase/db/02-roles.sql`, `supabase/db/03-realtime.sql` — DB init
+    scripts (JWT GUCs, role passwords, `_realtime` schema) mounted into
+    `/docker-entrypoint-initdb.d/zzz-*.sql`.
+  * `supabase/.env.example` — committed template. `supabase/.env` — generated (git-ignored) with real
+    secrets: `POSTGRES_PASSWORD`, `JWT_SECRET` (64 chars), HS256-signed `ANON_KEY` (role `anon`) and
+    `SERVICE_ROLE_KEY` (role `service_role`), `SECRET_KEY_BASE`, `REALTIME_DB_ENC_KEY`, dashboard
+    password.
+  * Pinned image tags: postgres `17.6.1.143`, gotrue `v2.192.0`, postgrest `v14.14`, realtime
+    `v2.112.10`, storage-api `v1.66.2`, postgres-meta `v0.96.6`, studio `2026.07.07-sha-a6a04f2`,
+    kong `2.8.1`, imgproxy `v3.8.0`.
+  * **Verified:** `docker compose down -v && docker compose up -d --wait` → all 9 services
+    healthy/running in one shot (`jarvis-db` and `jarvis-realtime` both `restarts=0`); GoTrue health
+    OK via Kong (`http://localhost:54321/auth/v1/health`); Studio 200 at `http://localhost:54323`;
+    `supabase/.env` confirmed git-ignored.
+* **Issues faced:**
+  * Docker Desktop daemon was not running at first; started it before bringing the stack up.
+  * `supabase/realtime:v2.112.10` crash-looped requiring `METRICS_JWT_SECRET` (in addition to
+    `API_JWT_SECRET`) — added it.
+  * The `_realtime` schema init originally used `ALTER SCHEMA ... OWNER TO supabase_admin`, which
+    fails during init (bootstrap user can't `SET ROLE supabase_admin`) and rolled back the schema
+    creation — removed the `ALTER OWNER`.
+  * `02-roles.sql` referenced `supabase_functions_admin`, which does not exist in this Postgres image;
+    the error aborted DB init, causing a one-time container restart that made dependents bail on the
+    first `up`. Removed that role.
+  * A follow-up attempt to make `02-roles.sql` defensive with a `DO $$ ... $$` block broke psql
+    variable interpolation (`:'pgpass'` is not substituted inside dollar-quoted strings), producing a
+    syntax error — reverted to plain `ALTER ROLE ... WITH PASSWORD :'pgpass'` for the six roles that
+    exist.
+  * The DB briefly flapped healthy→unhealthy during first-init; added `start_period: 45s` to the DB
+    healthcheck.
+  * Studio reported `unhealthy` even though it served 200 externally: it binds to `$HOSTNAME` (the
+    container id), not loopback, so `localhost`/`127.0.0.1` was refused inside the container. Changed
+    the healthcheck to target `http://$HOSTNAME:3000/api/platform/profile` via Node's `http` module.
+* **Deviations:**
+  * **Stack authored by hand (HS256), not copied from upstream.** The current Supabase master
+    self-hosting compose has moved to a more complex asymmetric-key model (JWK arrays, publishable/
+    secret opaque keys, Lua auth expressions, Logflare/Vector analytics). To keep Phase 1 lean and
+    reliable, the stack uses the classic **HS256** `ANON_KEY`/`SERVICE_ROLE_KEY` model with a simple
+    Kong config (CORS routing, no key-auth consumers) and **omits** the analytics/Logflare, Vector,
+    Edge Functions, and Supavisor (pooler) services.
+  * **Pooler (Supavisor) omitted** even though `implementation-steps.md` CP1 lists "pooler." Supavisor
+    adds significant configuration/secret surface and failure risk without being needed for Phase 1
+    (the Host reaches Postgres via Kong/PostgREST, not the pooler). Can be added later if required.
+  * **PostgREST included** although it is not explicitly named in the CP1 "Do" list — it is the REST
+    data plane the Supabase client uses and is required for the CP2/CP5 RLS tests.
+  * Host-exposed ports set to Supabase's conventional local values: Kong `54321`, Studio `54323`,
+    Postgres `54322`.
