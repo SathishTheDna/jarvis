@@ -17,14 +17,29 @@ export default async function AppLayout({
 }: {
   children: React.ReactNode
 }) {
-  const { claims } = await requireAal2()
+  const { supabase, claims } = await requireAal2()
+
+  // Admin link is shown only to admins (own-row read under RLS at aal2).
+  const userId = typeof claims.sub === 'string' ? claims.sub : ''
+  let isAdmin = false
+  if (userId) {
+    const { data } = await supabase.from('users').select('role').eq('id', userId).single()
+    isAdmin = data?.role === 'admin'
+  }
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
       <header className="flex items-center justify-between border-b border-border px-6 py-3">
-        <Link href="/chat" className="text-sm font-semibold">
-          Jarvis
-        </Link>
+        <nav className="flex items-center gap-4 text-sm">
+          <Link href="/chat" className="font-semibold">
+            Jarvis
+          </Link>
+          {isAdmin && (
+            <Link href="/admin/users" className="text-muted-foreground hover:text-foreground">
+              Admin
+            </Link>
+          )}
+        </nav>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted-foreground">
             {typeof claims.email === 'string' ? claims.email : null}

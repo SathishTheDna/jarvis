@@ -62,3 +62,34 @@ export async function verifyAal2(): Promise<
 
   return { ok: true, supabase, claims: claimsData.claims }
 }
+
+/**
+ * Server-side guard for the admin area. Builds on {@link requireAal2} (session +
+ * `aal2`) and additionally requires the caller's `public.users.role` to be
+ * `'admin'`. Fail-closed: any missing id, read error, or non-admin role
+ * redirects to `/chat` (a signed-in, MFA-verified user simply lacks the page).
+ *
+ * The role is read through the cookie-bound server client under RLS (a user may
+ * read only their own row), so it reflects the live DB — not just JWT claims.
+ * Returns the server client, verified claims, and the caller's `userId`.
+ */
+export async function requireAdmin() {
+  const { supabase, claims } = await requireAal2()
+
+  const userId = typeof claims.sub === 'string' ? claims.sub : ''
+  if (!userId) {
+    redirect('/login')
+  }
+
+  const { data, error } = await supabase
+    .from('users')
+    .select('role')
+    .eq('id', userId)
+    .single()
+
+  if (error || data?.role !== 'admin') {
+    redirect('/chat')
+  }
+
+  return { supabase, claims, userId }
+}

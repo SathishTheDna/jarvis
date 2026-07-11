@@ -547,3 +547,57 @@
   * **Promoted `admin@jarvis.local` to `admin` during verification** (the plan's "promote your user
     in Studio" step), leaving the stack primed for the manual browser test. No app env changes were
     needed — `MCP_TOOL_TIMEOUT_MS`/`MCP_MAX_RETRIES` already exist from CP7.
+---
+
+### Checkpoint 11: Admin dashboard
+* **What was built:**
+  * `jarvis-app/lib/auth/guards.ts` — added `requireAdmin()` on top of `requireAal2()`. It reads the
+    caller's `public.users.role` through the **cookie-bound server client under RLS** (a user may read
+    only their own row at `aal2`), so the check reflects the live DB, not just JWT claims. Fail-closed:
+    a missing `sub`, a read error, or any non-`admin` role redirects (`/login` or `/chat`). Returns
+    `{ supabase, claims, userId }`.
+  * `jarvis-app/app/(admin)/layout.tsx` (new) — admin-only shell in a new `(admin)` route group.
+    Calls `requireAdmin()` (non-admins bounce to `/chat` before any admin page renders) and renders a
+    nav (Jarvis/Users/Tools + email + a server-action Sign out).
+  * `jarvis-app/app/(admin)/admin/actions.ts` (new) — three `'use server'` actions, each of which
+    **re-verifies** `requireAdmin()` before using the server-only service-role client (the page guard
+    is never trusted alone): `setUserRole` (promote/demote; **self-demotion lockout guard**; promotion
+    fires the CP3 grant trigger), `setToolActive` (`public.tools.is_active`), and `setToolAccess`
+    (the binary RBAC switch — upsert/delete on `public.user_tool_access`). Each `revalidatePath`s the
+    affected admin route.
+  * `jarvis-app/app/(admin)/admin/users/page.tsx` (new) — lists every identity (service-role read),
+    shows role, and offers a promote/demote form per user (the caller's own admin row shows "You"
+    instead of a demote button).
+  * `jarvis-app/app/(admin)/admin/tools/page.tsx` (new) — two sections: the **MCP registry**
+    (activate/deactivate each server) and a **per-user access matrix** (users × tools) whose On/Off
+    cell posts `setToolAccess`. Because `/api/chat` re-authorizes on every request, a toggle here
+    changes the user's tools on their next message.
+  * `jarvis-app/app/(app)/layout.tsx` — the chat shell now reads the caller's role (own-row RLS read)
+    and shows an **Admin** nav link only to admins, for discoverability.
+* **Verified:**
+  * `pnpm exec tsc --noEmit` clean; `pnpm lint` exit 0; `pnpm build` succeeds — both `/admin/users`
+    and `/admin/tools` compile as dynamic (`ƒ`) routes.
+  * **Route guard (unauthenticated):** `curl` to `/admin/users` and `/admin/tools` → `307` redirect
+    to `/login` (the `proxy` protects them; `/admin` is not a public path).
+  * **Toggle-affects-chat proven programmatically** (no browser needed): a throwaway script drove a
+    real `aal2` TOTP session (like the CP5 test) and ran the **actual host code** — `loadActiveServers`
+    + `authorizeServers` from `lib/mcp/*`, i.e. exactly what `/api/chat` runs. A fresh non-admin had
+    `[]` tools; a service-role grant (what `setToolAccess(grant)` does) made **Web Search** appear; a
+    service-role delete (`setToolAccess(revoke)`) removed it immediately; re-grant restored it. Also
+    confirmed: the non-admin's `role='user'` (so `requireAdmin()` redirects `/admin/*` → `/chat`), and
+    a user **cannot self-grant** (RLS blocks the insert; only the service-role admin path can). Script
+    was removed after the run.
+* **Issues faced:** None. (Terminal gotcha reconfirmed: the async terminal opens at the workspace
+  root and strips a leading `cd`; ran the dev server with `pnpm -C jarvis-app dev` instead.)
+* **Deviations:**
+  * **Full-UI browser click-through still optional.** The RBAC data path (the substance of the plan's
+    Verify) is proven programmatically above via a real `aal2` session against the live host code; only
+    the visual click-through of the dashboard + a live model tool-call remain as an optional manual
+    sanity check.
+  * **Added a conditional "Admin" nav link** in the `(app)` chat shell (not explicitly in the plan) so
+    admins can discover `/admin/*` without typing the URL. Shown only when the own-row role read
+    returns `admin`.
+  * **Scope kept lean on the Users page:** implemented role management (the core RBAC action);
+    "view enrolled factors" / "deactivate" from §8's fuller wish-list were not built, as they are
+    outside CP11's Verify (the tool toggle + admin gating) and add GoTrue-admin surface area better
+    suited to CP12 hardening.
