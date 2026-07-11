@@ -1,0 +1,39 @@
+import 'server-only'
+
+import { redirect } from 'next/navigation'
+
+import { createClient } from '@/lib/supabase/server'
+
+/**
+ * Server-side guard for the protected `(app)` area. Enforces, in order:
+ *  1. an authenticated session (verified claims — never `getSession()`),
+ *  2. a full `aal2` (MFA-verified) assurance level.
+ *
+ * Routing when not satisfied:
+ *  - no session            → `/login`
+ *  - session but no factor  → `/mfa/enroll` (mandatory TOTP enrollment)
+ *  - session with a factor   → `/mfa` (TOTP challenge / step-up)
+ *
+ * Returns the cookie-bound server client and verified claims on success.
+ */
+export async function requireAal2() {
+  const supabase = await createClient()
+
+  const { data: claimsData } = await supabase.auth.getClaims()
+  if (!claimsData?.claims) {
+    redirect('/login')
+  }
+
+  const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (error || !aal) {
+    redirect('/login')
+  }
+
+  if (aal.currentLevel !== 'aal2') {
+    // `nextLevel === 'aal2'` means a verified factor exists and only a step-up
+    // challenge is needed; otherwise the user has no factor yet and must enroll.
+    redirect(aal.nextLevel === 'aal2' ? '/mfa' : '/mfa/enroll')
+  }
+
+  return { supabase, claims: claimsData.claims }
+}

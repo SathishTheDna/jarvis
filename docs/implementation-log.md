@@ -189,3 +189,49 @@
   * `.env.local` also carries the AI-model placeholders from
     [jarvis-app-description.md](jarvis-app-description.md) §10 (empty `OPENROUTER_API_KEY`, model IDs)
     so the file is complete ahead of CP6, even though CP4 only strictly needs the three Supabase vars.
+
+---
+
+### Checkpoint 5: Authentication + mandatory MFA
+* **What was built:**
+  * `jarvis-app/lib/auth/guards.ts` — server-only `requireAal2()` guard: verifies claims via
+    `getClaims()` (never `getSession()`), reads `mfa.getAuthenticatorAssuranceLevel()`, and routes
+    fail-closed — no session → `/login`, session without a factor → `/mfa/enroll`, session with a
+    factor but `aal1` → `/mfa`; returns `{ supabase, claims }` only at `aal2`.
+  * `jarvis-app/app/(auth)/login/page.tsx` — email/password sign-in (`signInWithPassword`), then
+    `router.replace('/chat')` so the protected layout routes on to MFA as needed.
+  * `jarvis-app/app/(auth)/mfa/enroll/page.tsx` — mandatory TOTP enrollment: drops any stale
+    unverified factor, `mfa.enroll({ factorType:'totp' })`, renders the QR + manual secret, then
+    `mfa.challenge` + `mfa.verify` → `/chat`.
+  * `jarvis-app/app/(auth)/mfa/page.tsx` — TOTP challenge/step-up (`listFactors` → `challenge` →
+    `verify`) → `/chat`; falls back to `/mfa/enroll` if no verified factor exists.
+  * `jarvis-app/app/(app)/layout.tsx` — protected shell: awaits `requireAal2()`, renders a header
+    (email + sign-out `'use server'` action calling `supabase.auth.signOut()` → `/login`).
+  * `jarvis-app/app/(app)/chat/page.tsx` — placeholder chat page (real streaming UI lands in CP6).
+  * `jarvis-app/app/page.tsx` — root now `redirect('/chat')` (the proxy/guard funnels
+    unauthenticated hits to `/login`). Root layout `metadata.title` set to "Jarvis".
+  * **Test harness (repo root):** `package.json` (private, `type:module`) + `tests/auth-flow.test.mjs`
+    (verbatim from the plan). Dev deps installed at the root: `@supabase/supabase-js`, `otplib@^12`,
+    `dotenv`.
+  * **Verified:** `node tests/auth-flow.test.mjs` → **ALL AUTH-FLOW ASSERTIONS PASSED** (create user →
+    aal1 sign-in → RLS blocks at aal1 → TOTP enroll → challenge/verify → `currentLevel=aal2` → RLS
+    self-read returns exactly the own row). UI smoke test on `pnpm dev`: `/login` and `/mfa` render
+    200; signed-out `/chat` and `/` both return **307 → `/login`**. `pnpm build` compiled all routes;
+    `pnpm lint` clean.
+* **Issues faced:**
+  * **otplib v13 broke the test.** `pnpm add -D otplib` installed 13.4.1, whose ESM entry does not
+    provide the named `authenticator` export the plan's script uses (`SyntaxError`). Pinned
+    `otplib@^12` (12.0.1), which exposes `authenticator` — test then passed.
+  * **Next.js multiple-lockfile warning.** Adding a repo-root `package.json` for the test harness made
+    Next.js infer the wrong workspace root (it saw both the root and `jarvis-app` lockfiles). Set
+    `turbopack.root = __dirname` in `next.config.ts` to pin the root; warning gone, build green.
+* **Deviations:**
+  * **Auth-flow test dependencies live at the repo root**, not inside `jarvis-app` as the CP5 "Do"
+    `pnpm add -D otplib dotenv` implies. The plan runs the test from the repo root
+    (`node tests/auth-flow.test.mjs`, loading `jarvis-app/.env.local`); a root `package.json` +
+    `node_modules` is the clean way to make that exact command resolve its imports. `node_modules` is
+    git-ignored.
+  * **`otplib` pinned to v12** (see Issues) so the documented test script runs unchanged.
+  * Auth UI uses plain Tailwind-styled inputs + the existing shadcn `Button` (no extra shadcn input/
+    card components pulled) to keep the checkpoint self-contained and offline-friendly.
+  * Added `turbopack.root` to `next.config.ts` (config-only; required by the root test harness).
