@@ -141,3 +141,51 @@
   * **`shadcn init` run with `--defaults`** (base registry, neutral defaults) instead of an
     interactive prompt, to keep the scaffold reproducible/non-interactive.
   * **Turbopack** is the default builder for `next dev`/`next build` in Next.js 16 (used as-is).
+
+---
+
+### Checkpoint 4: Supabase SSR clients + session middleware
+* **What was built:**
+  * `jarvis-app/lib/supabase/client.ts` — browser client via `createBrowserClient` (anon key only),
+    typed with the generated `Database`.
+  * `jarvis-app/lib/supabase/server.ts` — per-request, cookie-bound server client via
+    `createServerClient` (anon key) with `getAll`/`setAll` cookie handlers backed by `next/headers`
+    `cookies()`; `setAll` swallows the "called from a Server Component" case since the proxy refreshes
+    sessions.
+  * `jarvis-app/lib/supabase/admin.ts` — **server-only** service-role client (imports `server-only`,
+    `autoRefreshToken:false`, `persistSession:false`), for privileged writes behind an
+    `role='admin'` + `aal2` guard.
+  * `jarvis-app/proxy.ts` — session-refresh proxy + route guard. Creates a request-scoped
+    `createServerClient`, calls `supabase.auth.getClaims()` (verified JWT — never `getSession()`),
+    and redirects unauthenticated visitors to `/login`. Public paths (`/login`, `/mfa`, `/mfa/enroll`,
+    `/auth`) pass through; `matcher` excludes `_next/*` static assets and image files.
+  * `jarvis-app/.env.local` (git-ignored) — filled with the real local `NEXT_PUBLIC_SUPABASE_URL`
+    (`http://localhost:54321`), `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` from
+    `supabase/.env`, plus placeholders for the AI-model vars (used from CP6).
+  * `jarvis-app/.env.example` — committed template (same keys, no secrets).
+  * `jarvis-app/supabase-types.ts` — generated from the running local DB via
+    `pnpm dlx supabase gen types typescript --db-url … --schema public` (contains `tools`, `users`,
+    `user_tool_access` Row/Insert/Update types).
+  * Added the `server-only` package (guards the service-role module at build time).
+  * **Verified:** brought the Supabase stack up (`docker compose up -d --wait` → all services
+    healthy); `pnpm build` compiled with the Proxy registered; a signed-out request to the protected
+    root `/` returned **HTTP 307 → `/login`** while `/login` itself passed through the guard (404 only
+    because that page arrives in CP5); grepped `.next/static` (and the whole `.next`) for the
+    service-role JWT payload → **no match** (key never reaches any bundle); `pnpm lint` clean.
+* **Issues faced:**
+  * `pnpm dlx supabase gen types` streams pnpm/Docker progress to stdout/stderr; the first capture
+    leaked those lines into `supabase-types.ts`. Regenerated with `pnpm --silent … 2>$null` so only
+    the TypeScript reached the file.
+  * The `supabase gen types` step pulled the `postgres-meta:v0.96.6` image on first run (one-time).
+  * Docker Desktop was not running at the start of the checkpoint; started it before bringing the
+    stack up for type generation and the redirect test.
+* **Deviations:**
+  * **`middleware.ts` → `proxy.ts`.** Next.js 16 deprecated the `middleware` file convention in favor
+    of `proxy` (the dev server emitted a deprecation warning for `middleware.ts`). Renamed the file to
+    `proxy.ts` and the export to `proxy()` to use the current, warning-free convention; behavior is
+    identical to the plan's "SSR proxy using `getClaims()`". The docs still say `middleware.ts`.
+  * **Added the `server-only` dependency** (not listed in the CP3/CP4 "Do") to enforce, at build time,
+    that the service-role client can never be imported into a Client Component.
+  * `.env.local` also carries the AI-model placeholders from
+    [jarvis-app-description.md](jarvis-app-description.md) §10 (empty `OPENROUTER_API_KEY`, model IDs)
+    so the file is complete ahead of CP6, even though CP4 only strictly needs the three Supabase vars.
