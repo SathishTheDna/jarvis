@@ -76,3 +76,36 @@
     data plane the Supabase client uses and is required for the CP2/CP5 RLS tests.
   * Host-exposed ports set to Supabase's conventional local values: Kong `54321`, Studio `54323`,
     Postgres `54322`.
+
+---
+
+### Checkpoint 2: Central schema, RLS & triggers
+* **What was built:**
+  * `supabase/migrations/0001_schema.sql` — central tables `public.users` (1:1 with `auth.users`,
+    `role` CHECK in `('admin','user')`, `mfa_enabled`), `public.tools` (MCP registry), and
+    `public.user_tool_access` (RBAC junction, composite PK). No central `documents` table (each MCP
+    server owns its own pgvector DB).
+  * `supabase/migrations/0002_rls.sql` — `ENABLE ROW LEVEL SECURITY` on all three tables, a
+    `RESTRICTIVE` `require_aal2` policy (`auth.jwt() ->> 'aal' = 'aal2'`) on each, plus permissive
+    read policies: `users` self-row only, `tools` readable by any authenticated user,
+    `user_tool_access` own-grants only. No write policies for `authenticated` (writes go through the
+    service-role key, which bypasses RLS).
+  * `supabase/migrations/0003_triggers.sql` — `handle_new_user()` + `on_auth_user_created` trigger
+    (syncs `auth.users` → `public.users`); idempotent `grant_default_tools_to_admins()` plus
+    `handle_admin_grant()` + `on_user_role_admin` trigger (grants all active tools to a user whenever
+    their role becomes `admin`, `ON CONFLICT DO NOTHING`).
+  * **Verified:** applied all three migrations to the running `jarvis-db` with `ON_ERROR_STOP=1`;
+    the CP2 SQL assertions returned all `t` (three app tables exist, `public.documents` absent,
+    `relrowsecurity` on for all three, an `aal2` policy present). Confirmed both triggers and all
+    three functions exist.
+* **Issues faced:** None. Confirmed the Supabase auth helper functions (`auth.uid()`, `auth.jwt()`,
+  `auth.role()`) already exist in the `supabase/postgres` image before writing the RLS policies.
+* **Deviations:**
+  * The plan's "grant default tools to all admins" is implemented as **grant all `is_active` tools**
+    (rather than keying off a `default` flag), because the schema has no default-tool column at this
+    checkpoint and the `tools` table is empty until the CP7 web-search seed. Idempotency is preserved
+    via `ON CONFLICT DO NOTHING`.
+  * Added a **grant trigger** (`on_user_role_admin`) in addition to the callable grant function, to
+    satisfy CP2's "grant triggers exist" goal — grants fire automatically on admin promotion.
+  * Migrations are applied manually via `psql` (Studio SQL editor / `docker exec`), not through an
+    auto-run init mount, matching the plan's "run against the DB" verification step.
