@@ -439,3 +439,61 @@
   * **`use_default_settings: true` overlay** (only override secret/private-flags/formats) instead of a
     full hand-authored `settings.yml`, so upstream engine/UI defaults keep working across image upgrades.
 
+
+### Checkpoint 9: Web Search MCP server (SearXNG + Playwright)
+
+* **What was built:** A standalone, containerized Web Search MCP server under
+  `mcp-servers/web-search/`, exposed over **Streamable HTTP at `:3010/mcp`**, plus its **own
+  Postgres** (operational state only) and two new compose services.
+  * **Source (TypeScript, run directly via `tsx` — no build step):**
+    * `src/config.ts` — env-driven config (SEARXNG_URL, DATABASE_URL, PORT, SEARCH_MAX_RESULTS,
+      FETCH_MAX_CHARS, FETCH_TIMEOUT_MS) with safe compose defaults.
+    * `src/ssrf.ts` — `assertPublicHttpUrl()`: http/https only, no URL credentials, blocks IPv4/IPv6
+      private/loopback/link-local/metadata (incl. `169.254.169.254`) and `localhost`/`.internal`;
+      resolves the hostname and rejects if ANY resolved IP is non-public (anti DNS-rebinding);
+      re-validates the final URL after redirects.
+    * `src/searxng.ts` — `searchWeb()` calls `${SEARXNG_URL}/search?...&format=json`, maps to compact
+      `{ title, url, snippet }`, capped by caller `max_results` and server `SEARCH_MAX_RESULTS`.
+    * `src/fetch.ts` — `fetchPageContent()`: SSRF check → best-effort cache read → Playwright
+      (shared headless Chromium) render → JSDOM+Readability extraction → Turndown → Markdown, capped
+      to `FETCH_MAX_CHARS`, best-effort cache write; returns the requested `url`.
+    * `src/db.ts` — best-effort pg Pool helpers (`getCachedPage`/`putCachedPage`/`auditSearch`); every
+      call is try/catch so the server runs fully even if the DB is down.
+    * `src/server.ts` — `createMcpServer()` registers `search_web` + `fetch_page_content` with precise
+      zod schemas/descriptions; SearXNG/scrape failures return a **structured `unavailable` result**
+      (isError) rather than throwing; SSRF hits return a `status: 'error'`/`blocked` result.
+    * `src/index.ts` — Express app with session-based `/mcp` (POST init mints a
+      `StreamableHTTPServerTransport` keyed by `mcp-session-id`; GET/DELETE reuse it), `/healthz`, and
+      SIGTERM/SIGINT cleanup (close transports + browser + pool).
+  * **State migration:** `migrations/0001_state.sql` (`fetch_cache` 24h-TTL + `search_audit`),
+    auto-applied on first DB boot via `docker-entrypoint-initdb.d`.
+  * **Packaging:** `package.json` (type=module, `start`=`tsx src/index.ts`), `tsconfig.json`,
+    `pnpm-workspace.yaml` (`allowBuilds: esbuild`), `Dockerfile` (base
+    `mcr.microsoft.com/playwright:v1.61.1-noble` — browsers preinstalled), `.dockerignore`,
+    `.env.example`.
+  * **Compose:** added `web-search-db` (postgres:17-alpine, initdb mounts the state migration,
+    `pg_isready` healthcheck) and `mcp-websearch` (build context `../mcp-servers/web-search`,
+    depends_on both healthy, host port **loopback-only** `127.0.0.1:${WEB_SEARCH_MCP_PORT_HOST:-3010}`,
+    node `/healthz` healthcheck); added `web-search-db-data` volume and `WEB_SEARCH_DB_PASSWORD` /
+    `WEB_SEARCH_MCP_PORT_HOST` to `supabase/.env(.example)`.
+  * **Test:** `test/mcp-connection.test.mjs` (verbatim from the plan).
+* **Verified:** `pnpm install` exit 0 and `tsc --noEmit` clean; `docker compose up -d --build
+  web-search-db mcp-websearch searxng` → all containers **Up (healthy)**, server logs
+  *"MCP server listening on :3010/mcp"*; `node mcp-servers/web-search/test/mcp-connection.test.mjs` →
+  **ALL MCP-CONNECTION ASSERTIONS PASSED** (handshake + two tools; `search_web` returned 3 snippets,
+  no bodies; `fetch_page_content` returned clean Markdown with no raw HTML tags; SSRF target
+  `169.254.169.254` refused; dead-endpoint offline path raised a catchable error).
+* **Issues faced:**
+  * **pnpm 11 ignored-build hard error.** `tsx` pulls in `esbuild`, whose install script pnpm 11
+    refuses to run non-interactively (`ERR_PNPM_IGNORED_BUILDS`, exit 1). Fixed with a package-local
+    `pnpm-workspace.yaml` using this repo's working `allowBuilds: { esbuild: true }` syntax
+    (`onlyBuiltDependencies`/`ignoredBuiltDependencies` were NOT honored here). The Dockerfile must
+    `COPY pnpm-workspace.yaml` for the setting to apply inside the image (first build failed without it).
+  * **`pnpm approve-builds` side effect.** An earlier interactive attempt appended a second
+    `allowBuilds:` block, causing a "duplicated mapping key" YAML error; rewrote the file cleanly.
+* **Deviations:**
+  * **Run TypeScript directly via `tsx`** (no `tsc` build/`dist`) — simplest robust path for this local
+    sovereign server; avoids NodeNext `.js`-extension friction. `tsc --noEmit` still gates types.
+  * **Loopback host-port binding** for `mcp-websearch` (`127.0.0.1:3010`), mirroring the CP8 SearXNG
+    decision — not LAN/public exposed; CP12 can drop the host port once the Next.js host reaches it
+    over the internal network only.
