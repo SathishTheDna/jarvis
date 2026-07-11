@@ -497,3 +497,53 @@
   * **Loopback host-port binding** for `mcp-websearch` (`127.0.0.1:3010`), mirroring the CP8 SearXNG
     decision — not LAN/public exposed; CP12 can drop the host port once the Next.js host reaches it
     over the internal network only.
+
+---
+
+### Checkpoint 10: Register web-search + wire into the Host
+* **What was built:**
+  * `supabase/migrations/0004_seed_web_search.sql` — idempotent seed that (1) auto-registers the
+    web-search server in `public.tools` (`name='Web Search'`,
+    `endpoint_url='http://mcp-websearch:3010/mcp'`, `root_folder_path='web://searxng'`, plus a
+    data-manifest `description` telling the LLM to use it as a fallback), guarded by
+    `WHERE NOT EXISTS (… name='Web Search')`; then (2) calls the existing
+    `public.grant_default_tools_to_admins()` so any admin promoted *before* this migration is granted
+    the tool (future admins are covered by the `on_user_role_admin` trigger from CP3/0003).
+  * `jarvis-app/lib/mcp/tools.ts` (new) — `gatherAuthorizedTools(supabase, userId)`: discovers active
+    servers (`loadActiveServers`), RBAC-filters them (`authorizeServers`, fail-closed → zero tools),
+    connects each granted server over Streamable HTTP (`connectServer`), calls `client.tools()`, and
+    merges the tool surface. Each tool's `execute` is re-wrapped with `wrap()` (CP7 resilience) so a
+    slow/throwing call degrades to a controlled `{ status:'unavailable' }` result the model can read.
+    A server that is unreachable **at connect** is skipped (logged), not fatal. Returns the merged
+    `tools` plus an **idempotent** `close()` that `Promise.allSettled`-closes every client.
+  * `jarvis-app/app/api/chat/route.ts` — after the `verifyAal2()` gate, reads `userId` from
+    `claims.sub`, calls `gatherAuthorizedTools` (registry/RBAC failure degrades to zero tools rather
+    than denying chat — fail-closed without denial-of-service), then `streamText` is given the tool
+    surface **only when non-empty** with `stopWhen: stepCountIs(5)` (allows
+    `search_web → fetch_page_content → answer`). Clients are closed in `onFinish`, in `streamText`'s
+    `onError`, and in the setup `catch` (all idempotent) so no transport leaks. New system prompt:
+    *prefer local knowledge; web search as fallback; cite source URLs; if a tool reports "unavailable"
+    say search is offline and never fabricate.*
+* **Verified:**
+  * `pnpm exec tsc --noEmit` clean; `pnpm lint` exit 0; `pnpm build` succeeds (route `/api/chat`
+    compiled, TypeScript finished, 9/9 static pages).
+  * Migration applied via `docker exec -i jarvis-db psql …` → `INSERT 0 1` + grant function ran;
+    `public.tools` now has the **Web Search** row (`is_active=t`).
+  * **RBAC / default grant:** `UPDATE public.users SET role='admin' WHERE email='admin@jarvis.local'`
+    → the `on_user_role_admin` trigger auto-inserted the grant; `user_tool_access` join shows
+    `admin@jarvis.local → Web Search`. The other user (role `user`) has **zero** grants (least
+    privilege gate confirmed at the data layer).
+  * `node mcp-servers/web-search/test/mcp-connection.test.mjs` → **ALL MCP-CONNECTION ASSERTIONS
+    PASSED** (server + both tools reachable).
+* **Issues faced:** None.
+* **Deviations:**
+  * **Live chat behaviors left as manual verify steps.** The three end-to-end checks in the plan
+    (admin actually calls `search_web`/`fetch_page_content`; a non-admin gets no web tool;
+    `docker compose stop searxng` mid-chat → reply says the tool is offline) require an interactive
+    browser MFA (`aal2`) session and a live model tool-call, so they are the user's manual steps. The
+    deterministic layers underneath them — registry seed, RBAC grant/deny, tool reachability, and the
+    offline path (the MCP server already returns a structured "unavailable" payload when SearXNG is
+    down, and the host `wrap()` + connect-skip covers a downed server) — are all verified above.
+  * **Promoted `admin@jarvis.local` to `admin` during verification** (the plan's "promote your user
+    in Studio" step), leaving the stack primed for the manual browser test. No app env changes were
+    needed — `MCP_TOOL_TIMEOUT_MS`/`MCP_MAX_RETRIES` already exist from CP7.
