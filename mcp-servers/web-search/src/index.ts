@@ -45,7 +45,19 @@ app.post('/mcp', async (req: Request, res: Response) => {
     return
   }
 
-  await transport.handleRequest(req, res, req.body)
+  try {
+    await transport.handleRequest(req, res, req.body)
+  } catch (error) {
+    // Never leak a raw stack trace to the caller; log server-side only (§12).
+    console.error('[web-search] transport error on POST /mcp:', error)
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Internal server error' },
+        id: null,
+      })
+    }
+  }
 })
 
 async function handleSessionRequest(req: Request, res: Response): Promise<void> {
@@ -55,7 +67,12 @@ async function handleSessionRequest(req: Request, res: Response): Promise<void> 
     res.status(400).send('Invalid or missing session ID')
     return
   }
-  await transport.handleRequest(req, res)
+  try {
+    await transport.handleRequest(req, res)
+  } catch (error) {
+    console.error('[web-search] transport error on session request:', error)
+    if (!res.headersSent) res.status(500).send('Internal server error')
+  }
 }
 
 app.get('/mcp', handleSessionRequest)

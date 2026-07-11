@@ -601,3 +601,76 @@
     "view enrolled factors" / "deactivate" from §8's fuller wish-list were not built, as they are
     outside CP11's Verify (the tool toggle + admin gating) and add GoTrue-admin surface area better
     suited to CP12 hardening.
+
+---
+
+### Checkpoint 12: Hardening, security review & README
+* **What was built:** A hardening/security-review pass over the whole Phase-1 stack, one code change,
+  and a rewritten root README. This was primarily an audit — most of the checklist was already
+  satisfied by earlier checkpoints, so the review confirms each item against the actual code rather
+  than re-implementing it.
+  * **Code change — `mcp-servers/web-search/src/index.ts`:** wrapped the three
+    `transport.handleRequest(...)` `await`s (the `POST /mcp` init/message path and the shared
+    GET/DELETE `handleSessionRequest`) in `try/catch`. An unexpected transport error is now logged
+    server-side and answered with a controlled JSON-RPC `-32603` / `500` (guarded by
+    `res.headersSent`) instead of surfacing as an unhandled Express error with a raw stack trace
+    (§12: *no raw stack traces*). This was the only unguarded external `await` found in the review.
+  * **Documentation restructure.** The clone-to-running guide was moved from `docs/getting-started.md`
+    to the **repo root** (`getting-started.md`) via `git mv` (its internal `../` links were rewritten
+    to root-relative), and the run-the-tests commands (`pnpm run test:auth` / `test:mcp` + the
+    web-search `mcp-connection` test) were consolidated into it as a new "Run the tests" section. The
+    root `README.md` was rewritten from its "planning complete" stub into a **code-free overview** — a
+    docs table, a short prose **Getting started** section that links the root guide (no duplicated
+    commands), a **Security posture** summary, and an updated **Status** (Phase 1 complete). All setup
+    and test commands now live solely in `getting-started.md`.
+* **Security-review checklist (each verified against the code):**
+  * **Fail-closed auth/RBAC — confirmed.** `verifyAal2()`/`requireAal2()`/`requireAdmin()` all deny on
+    any missing session, error, or sub-`aal2`/non-admin state; `/api/chat` returns `401` without a
+    verified `aal2` session; `authorizedToolIds` returns an **empty set** on missing id/query
+    error/no rows, so an unconfigured user gets zero tools. `proxy.ts` protects everything outside the
+    small `PUBLIC_PATHS` allowlist. No default-open branch found.
+  * **Per-tool result/size caps — confirmed.** `search_web` is capped by both the caller's
+    `max_results` and the server `SEARCH_MAX_RESULTS`; `fetch_page_content` truncates markdown to
+    `FETCH_MAX_CHARS` (with a `…[truncated]` marker) and bounds navigation with `FETCH_TIMEOUT_MS`.
+  * **SSRF blocklist — confirmed & tested.** `assertPublicHttpUrl()` allows only `http`/`https`,
+    rejects URL credentials, blocks IPv4/IPv6 private/loopback/link-local/CGNAT/metadata/reserved
+    ranges, resolves the host and rejects if **any** resolved IP is non-public (anti DNS-rebinding),
+    and re-validates the final URL after redirects. The live test asserts the SSRF target is refused.
+  * **§5.4 text-only / catalog-only media rule — honored at the spec boundary.** Phase 1 ships no
+    local file-ingestion MCP server (only the web-search server), so there is no ingestion pipeline to
+    embed or catalogue media yet; the extraction deps (`mammoth`, `xlsx`) are already installed for the
+    future ingestion server. Nothing in the current code interprets non-text media. (Noted as a
+    Phase-1 boundary, not a gap.)
+  * **§12 error-handling pass — confirmed.** Every external `await` is wrapped: `/api/chat` catches
+    tool discovery, guardrail/stream setup, and stream errors and streams a friendly message (never a
+    stack trace); MCP calls go through `wrap()` → controlled `unavailable` status; the web-search
+    tools convert SearXNG/scrape/SSRF failures into structured results; `db.ts` is best-effort;
+    `index.ts` now guards the transport handlers (above).
+  * **Secrets server-only — verified in the built bundle.** `SUPABASE_SERVICE_ROLE_KEY` and
+    `OPENROUTER_API_KEY` were grepped against `.next/static` after a production build — **neither is
+    present** in the client bundle (service-role key lives only in `lib/supabase/admin.ts`, which
+    `import 'server-only'`s).
+  * **`.env.example` for all three packages — confirmed present & complete:**
+    `jarvis-app/.env.example`, `supabase/.env.example`, `mcp-servers/web-search/.env.example`.
+* **Verified:**
+  * `pnpm exec tsc --noEmit` clean (web-search); `pnpm build` (Host) succeeds — all routes compile,
+    `/admin/*` + `/api/chat` + `/chat` dynamic, statics prerendered; `pnpm lint` exit 0.
+  * `pnpm run test:auth` → **ALL AUTH-FLOW ASSERTIONS PASSED** (session → aal1 → RLS-blocked →
+    TOTP enroll → aal2 → RLS self-read). `pnpm run test:mcp` → **ALL MCP-INFRA ASSERTIONS PASSED**
+    (fail-closed authorize + resilience classification). `node
+    mcp-servers/web-search/test/mcp-connection.test.mjs` → **ALL MCP-CONNECTION ASSERTIONS PASSED**
+    (handshake + two tools, snippet-only search, clean markdown, **SSRF refused**, offline path).
+  * Client-bundle secret grep: **OK — service-role and OpenRouter keys not present in `.next/static`.**
+* **Issues faced:** None. The build/lint/tests were green on the first run after the two edits.
+* **Deviations:**
+  * **Single code change only.** CP0–CP11 already implemented fail-closed authz, result caps, SSRF
+    hardening, resilience wrapping, and the three `.env.example` files, so CP12 was mostly a
+    verification pass; the only hardening code delta is the web-search transport `try/catch`.
+  * **§5.4 media rule is a spec-level pass, not an enforced code path,** because Phase 1 has no local
+    ingestion server yet (see above) — the enforcement lands with the future knowledge-ingestion MCP
+    server.
+  * **Loopback host ports left in place.** CP8/CP9 noted CP12 *could* drop the SearXNG (8080) and
+    web-search MCP (3010) host ports for fully-internal networking. They are already bound to
+    `127.0.0.1` only (never LAN/public) and the repo tests reach them over localhost, so the ports
+    were kept to preserve the documented verify path; tightening to compose-network-only is a safe,
+    optional follow-up with no code impact.

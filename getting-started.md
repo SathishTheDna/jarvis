@@ -13,7 +13,7 @@ your first user (there is no public sign-up by design).
 | Tool | Version | Notes |
 |---|---|---|
 | Docker Desktop | current | Runs the Supabase stack. Must be running before `docker compose`. |
-| Node.js | **24.15.0** | Pinned in [.nvmrc](../jarvis-app/.nvmrc). Use `nvm use` in `jarvis-app`. |
+| Node.js | **24.15.0** | Pinned in [.nvmrc](jarvis-app/.nvmrc). Use `nvm use` in `jarvis-app`. |
 | pnpm | **11.11.0** | Enable with `corepack enable` (ships with Node). |
 | `openssl` | any | For generating secrets (bundled with Git for Windows). |
 | An authenticator app | — | Google Authenticator, Authy, 1Password, etc. MFA is mandatory. |
@@ -23,7 +23,7 @@ your first user (there is no public sign-up by design).
 
 ## 2. Start the Supabase stack
 
-The stack lives in [supabase/](../supabase). Its `.env` is **git-ignored**, so a fresh clone has none —
+The stack lives in [supabase/](supabase). Its `.env` is **git-ignored**, so a fresh clone has none —
 you generate one from the template.
 
 ### 2.1 Create `supabase/.env`
@@ -79,13 +79,13 @@ docker compose up -d --wait
 
 All containers (`jarvis-db`, `jarvis-auth`, `jarvis-rest`, `jarvis-realtime`, `jarvis-storage`,
 `jarvis-kong`, `jarvis-studio`, `jarvis-searxng`, `jarvis-web-search-db`, `jarvis-mcp-websearch`, …)
-should report healthy. The database init scripts in [supabase/db/](../supabase/db) run automatically
+should report healthy. The database init scripts in [supabase/db/](supabase/db) run automatically
 on first boot.
 
 > The **Web Search MCP server** (`jarvis-mcp-websearch`) and its **own Postgres**
 > (`jarvis-web-search-db`) are part of this same stack. That DB is separate from the central Jarvis
 > DB and holds only operational state (`fetch_cache`, `search_audit`); its migration
-> ([mcp-servers/web-search/migrations/0001_state.sql](../mcp-servers/web-search/migrations/0001_state.sql))
+> ([mcp-servers/web-search/migrations/0001_state.sql](mcp-servers/web-search/migrations/0001_state.sql))
 > is applied **automatically** on first boot (no manual step). The first `mcp-websearch` boot builds a
 > Playwright image and may take a few minutes.
 
@@ -120,7 +120,7 @@ and installs the identity-sync triggers.
 
 ## 3. Start the Host app
 
-The app lives in [jarvis-app/](../jarvis-app). Its `.env.local` is **git-ignored**.
+The app lives in [jarvis-app/](jarvis-app). Its `.env.local` is **git-ignored**.
 
 ### 3.1 Create `jarvis-app/.env.local`
 
@@ -200,6 +200,28 @@ update public.users set role = 'admin' where email = 'admin@jarvis.local';
 ```
 
 The `on_user_role_admin` trigger grants all active tools automatically on promotion.
+
+---
+
+## 7. Run the tests
+
+Backend flows ship with executable tests. With the stack up, run these from the **repo root**:
+
+```powershell
+pnpm install                    # installs the root test harness deps
+pnpm run test:auth              # Supabase auth + mandatory MFA flow (tests/auth-flow.test.mjs)
+pnpm run test:mcp               # MCP client infrastructure unit tests (tests/mcp-infra.test.mjs)
+```
+
+The Web Search MCP server also has an end-to-end connection test. Install its deps once, then run it
+against the running container:
+
+```powershell
+pnpm --dir mcp-servers/web-search install
+node mcp-servers/web-search/test/mcp-connection.test.mjs
+```
+
+All three suites should print `ALL … ASSERTIONS PASSED`.
 
 ---
 
