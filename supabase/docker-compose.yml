@@ -271,6 +271,46 @@ services:
       timeout: 10s
       retries: 10
 
+  # ---------------------------------------------------------------------------
+  # SearXNG — private, zero-cost metasearch engine (§9.2). Web egress for the
+  # Web Search MCP server is funnelled through here with `format=json` enabled.
+  # Reachable in-cluster as `http://searxng:8080`; the host port is bound to
+  # LOOPBACK ONLY (127.0.0.1) so it is never exposed on the LAN/public network.
+  # ---------------------------------------------------------------------------
+  searxng:
+    image: searxng/searxng:2026.7.10-4abac08de
+    container_name: jarvis-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT_HOST:-8080}:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      SEARXNG_BASE_URL: http://localhost:${SEARXNG_PORT_HOST:-8080}/
+      UWSGI_WORKERS: "4"
+      UWSGI_THREADS: "4"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    healthcheck:
+      test:
+        - "CMD"
+        - "wget"
+        - "-qO-"
+        - "http://localhost:8080/healthz"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "1"
+
 volumes:
   db-data:
   storage-data:

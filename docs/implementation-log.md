@@ -393,3 +393,49 @@
     the plan's CP7 "Do" list and unit-test scope cover only registry/authorize/client/resilience, and
     step 16 (CP-later) tracks the drift check — kept out of CP7 to match the stated scope.
 
+---
+
+### Checkpoint 8: SearXNG service
+* **What was built:**
+  * `supabase/docker-compose.yml` — added the `searxng` service (`jarvis-searxng`, image
+    `searxng/searxng:2026.7.10-4abac08de`) to the existing central stack so it shares the default
+    compose network and is reachable in-cluster as `http://searxng:8080` (the value already seeded in
+    `SEARXNG_URL`). The host port is bound to **loopback only** (`127.0.0.1:${SEARXNG_PORT_HOST:-8080}:8080`)
+    so it is never exposed on the LAN/public network while still allowing the CP8 `localhost` verify.
+    Hardening: `cap_drop: [ALL]` + minimal `cap_add` (`CHOWN`/`SETGID`/`SETUID`), a `/healthz`
+    healthcheck (`start_period: 20s`), and capped json-file logging. Config is bind-mounted from
+    `./searxng:/etc/searxng:rw`.
+  * `supabase/searxng/settings.yml.example` — committed template: `use_default_settings: true` (loads
+    SearXNG defaults, overrides only what Jarvis needs), a placeholder `server.secret_key`, private-
+    instance flags (`limiter: false`, `public_instance: false`, `enable_metrics: false`), and
+    `search.formats: [html, json]` to enable JSON output (§9.2).
+  * `supabase/searxng/settings.yml` — **git-ignored** local copy with a freshly generated 64-char hex
+    `secret_key` (`node -e "crypto.randomBytes(32).toString('hex')"`).
+  * `supabase/.gitignore` — added `searxng/settings.yml` so the real secret is never committed (the
+    `.example` stays tracked), matching the stack's `.env`/`.env.example` convention.
+  * `supabase/.env.example` + `.env` — added `SEARXNG_PORT_HOST=8080` (loopback host port).
+  * **Verified:** `docker compose up -d searxng` pulled the pinned image and started the container;
+    `docker compose ps` → **Up (healthy)**; `curl.exe "http://localhost:8080/search?q=model+context+protocol&format=json"`
+    returned a JSON body with a **`results` array (36 results)**, first title
+    *"What is the Model Context Protocol (MCP)?"*. Confirmed `git check-ignore` matches
+    `supabase/searxng/settings.yml` (secret ignored; only `settings.yml.example` will be staged).
+* **Issues faced:**
+  * **Tag selection.** SearXNG ships rolling, date-stamped tags (no semver). Queried Docker Hub and
+    pinned `2026.7.10-4abac08de` (a settled previous-day build) rather than `latest` for reproducibility.
+  * **Benign startup log noise (not errors in our path):** the image now runs on **granian** (not
+    uWSGI), so the `UWSGI_WORKERS`/`UWSGI_THREADS` env are ignored (left in as harmless forward-compat);
+    `ahmia`/`torch` engines fail to register (they need a Tor proxy we don't run); a `limiter.toml`
+    "missing config" warning appears because the bot limiter is intentionally disabled; and an
+    `X-Forwarded-For nor X-Real-IP header is set` warning is expected for direct localhost calls. None
+    affect JSON search, which returned results.
+* **Deviations:**
+  * **Loopback host-port binding instead of fully internal-only.** The specs (§9.2 / §5.7) describe
+    SearXNG as internal-network-only, but CP8's own verify uses `http://localhost:8080`. Binding to
+    `127.0.0.1:8080` satisfies both — the port is not exposed publicly/on the LAN, only to the local
+    host. CP12 hardening can drop the host port entirely once the web-search MCP server (CP9) reaches
+    SearXNG purely over the internal network.
+  * **`settings.yml` git-ignored with a committed `.example`** (a generated `secret_key` is a secret),
+    consistent with the CP1 `.env` handling — rather than committing a real secret inline.
+  * **`use_default_settings: true` overlay** (only override secret/private-flags/formats) instead of a
+    full hand-authored `settings.yml`, so upstream engine/UI defaults keep working across image upgrades.
+

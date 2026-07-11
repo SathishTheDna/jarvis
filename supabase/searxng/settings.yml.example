@@ -1,0 +1,34 @@
+# =============================================================================
+# Project Jarvis — SearXNG settings (TEMPLATE)
+# -----------------------------------------------------------------------------
+# Copy to `settings.yml` (git-ignored) and replace `server.secret_key` with a
+# freshly generated value. NEVER commit the real `settings.yml`.
+#
+# Generate a secret:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+#
+# `use_default_settings: true` loads SearXNG's built-in defaults and applies only
+# the overrides below — so upstream engine/UI defaults keep working across image
+# upgrades while we pin just what Jarvis needs.
+# =============================================================================
+use_default_settings: true
+
+general:
+  instance_name: "Jarvis Web Search"
+  # Private instance: no public stats/metrics surface.
+  enable_metrics: false
+
+server:
+  # Replace with a generated 64-char hex secret in the real settings.yml.
+  secret_key: "generate-a-64-char-hex-secret-and-paste-it-here"
+  # Internal, single-consumer instance — disable the bot/rate limiter so the
+  # web-search MCP server is never throttled.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  # Enable JSON output so the web-search MCP server can parse results (§9.2).
+  formats:
+    - html
+    - json

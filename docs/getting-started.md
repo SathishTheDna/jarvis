@@ -56,17 +56,31 @@ node -e "const c=require('crypto'),s=process.env.JWT_SECRET,u=x=>Buffer.from(x).
 Copy the two printed lines into `supabase/.env` (replacing the placeholders). Also set a
 `DASHBOARD_PASSWORD` for Studio.
 
-### 2.3 Boot
+### 2.3 Configure SearXNG (private web search)
+
+Jarvis funnels all web egress through a self-hosted **SearXNG** container. Its `settings.yml` is
+**git-ignored** (it holds a secret), so create one from the template and generate a `secret_key`:
+
+```powershell
+Copy-Item .\searxng\settings.yml.example .\searxng\settings.yml
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # -> server.secret_key
+```
+
+Paste the printed value into `server.secret_key` in `supabase/searxng/settings.yml`. JSON output is
+already enabled (`search.formats: [html, json]`). SearXNG is bound to **loopback only**
+(`127.0.0.1:8080`) — it is never exposed on your network.
+
+### 2.4 Boot
 
 ```powershell
 docker compose up -d --wait
 ```
 
 All containers (`jarvis-db`, `jarvis-auth`, `jarvis-rest`, `jarvis-realtime`, `jarvis-storage`,
-`jarvis-kong`, `jarvis-studio`, …) should report healthy. The database init scripts in
-[supabase/db/](../supabase/db) run automatically on first boot.
+`jarvis-kong`, `jarvis-studio`, `jarvis-searxng`, …) should report healthy. The database init scripts
+in [supabase/db/](../supabase/db) run automatically on first boot.
 
-### 2.4 Apply the migrations
+### 2.5 Apply the migrations
 
 The schema/RLS/trigger migrations are **not** auto-run — apply them once against the running DB:
 
@@ -86,6 +100,7 @@ and installs the identity-sync triggers.
 | Kong API gateway | http://localhost:54321 |
 | Postgres | `localhost:54322` (db `postgres`, user `postgres`) |
 | Studio (DB GUI) | http://localhost:54323 |
+| SearXNG (private search) | http://localhost:8080 (loopback only) |
 
 ---
 

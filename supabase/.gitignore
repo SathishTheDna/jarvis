@@ -5,6 +5,9 @@
 .env.*
 !.env.example
 
+# SearXNG local settings (contains a generated secret_key)
+searxng/settings.yml
+
 # Postgres / storage runtime volumes bind-mounted by docker-compose
 volumes/
 pgdata/
