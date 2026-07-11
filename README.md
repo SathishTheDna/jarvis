@@ -12,6 +12,7 @@ SearXNG-backed **Web Search** server.
 
 | Doc | Purpose |
 |---|---|
+| [docs/getting-started.md](docs/getting-started.md) | **Start here** — clone-to-running setup: servers, env, first user, MFA login. |
 | [docs/jarvis-description.md](docs/jarvis-description.md) | Master technical specification (source of truth). |
 | [docs/jarvis-app-description.md](docs/jarvis-app-description.md) | MCP Host (Next.js app) implementation plan. |
 | [docs/supabase-description.md](docs/supabase-description.md) | Supabase / database tier architecture. |

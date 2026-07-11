@@ -289,7 +289,7 @@ aal2 → `/chat`.
 ## CP6 — Chat + LLM streaming (session-only history)
 
 **Goal:** streaming chat via OpenRouter with `sessionStorage` history, "New Chat", and the
-`MAX_CONTEXT_TOKENS` guardrail. No tools yet.
+`CHAT_MODEL_CONTEXT_LENGTH` guardrail. No tools yet.
 
 **Do:**
 - `lib/ai/provider.ts` (resolve `CHAT_MODEL_ID`/`EMBEDDING_MODEL_ID` via `@openrouter/ai-sdk-provider`).

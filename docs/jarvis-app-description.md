@@ -153,7 +153,7 @@ jarvis-app/
 │   │   └── resilience.ts           # Graceful offline/timeout → injected status message (§12)
 │   ├── ai/
 │   │   ├── provider.ts             # Provider-agnostic model resolution via env (CHAT/EMBEDDING_MODEL_ID)
-│   │   └── context.ts              # Context-window guardrail: summarize old turns (MAX_CONTEXT_TOKENS)
+│   │   └── context.ts              # Context-window guardrail: summarize old turns (CHAT_MODEL_CONTEXT_LENGTH budget)
 │   └── auth/
 │       └── guards.ts               # getClaims()/aal helpers for RSC + route handlers
 ├── middleware.ts                   # Session refresh + route protection (Supabase SSR proxy)
@@ -174,7 +174,7 @@ jarvis-app/
 | Framework | **Next.js (App Router, latest stable)** | Route Handlers + Server Actions for the Host. |
 | Language | **TypeScript (strict)** | End-to-end types incl. generated DB types. |
 | AI orchestration | **Vercel AI SDK 7.x** (`ai`) | `streamText`, `useChat`; provider-agnostic. |
-| Chat model | **Claude 3.5 Sonnet via OpenRouter** (default) | Selected by env `CHAT_MODEL_ID`; swap without code change. |
+| Chat model | **Qwen3 235B A22B Thinking via OpenRouter** (default) | Selected by env `CHAT_MODEL_ID`; swap without code change. |
 | Embeddings | **`openai/text-embedding-3-large` via OpenRouter — `vector(3072)`** | Routed through OpenRouter with the Vercel AI SDK (single `OPENROUTER_API_KEY`); model set by `EMBEDDING_MODEL_ID`. Chunking: 512 tokens / 50 overlap. |
 | MCP client | **`@ai-sdk/mcp`** (Streamable HTTP transport) | HTTP for prod; stdio only for local dev of a server. |
 | Auth / DB / Storage | **Self-hosted Supabase — full bundle** (GoTrue, Postgres 17+, pgvector, Storage, Studio, Kong, Realtime) | Docker Compose on Windows + Docker Desktop (WSL2, 8GB). |
@@ -235,7 +235,8 @@ Context bloat is prevented at **four** layers, in order:
 4. **Result/space budgeting.** Per-tool result caps (max chunks, max chars) and read-only method
    filters keep any single tool response bounded.
 5. **Chat-history guardrail (client).** Because history is session-only and re-sent each turn, the
-   client enforces a `MAX_CONTEXT_TOKENS` budget: older turns are **condensed into a running summary**
+   client enforces a `CHAT_MODEL_CONTEXT_LENGTH` budget (the model's full window, minus reserved
+   output tokens and a safety margin): older turns are **condensed into a running summary**
    (not hard-truncated) while recent turns stay verbatim; a **"New Chat"** control hard-resets it (§6.3).
 
 This keeps the model's working context proportional to the *query*, not to the size of the corpus —
@@ -372,7 +373,7 @@ bucket). The Host never reads this table directly — only via the server's `sea
 
 There are **no** `conversations`/`messages` tables. Chat history lives in the browser
 `sessionStorage`: it survives an accidental refresh but is wiped when the tab closes. A **"New Chat"**
-control clears state for an irreversible clean slate. A `MAX_CONTEXT_TOKENS` guardrail condenses old
+control clears state for an irreversible clean slate. A `CHAT_MODEL_CONTEXT_LENGTH` guardrail condenses old
 turns into a running summary rather than hard-truncating (§5.3). This keeps conversation data off
 server disk entirely (sovereignty); only the transient transmission to the model for inference leaves
 the browser.
@@ -463,7 +464,7 @@ Uses Supabase GoTrue (self-hosted) + `@supabase/ssr`. MFA is **mandatory for all
     `lib/ai/context.ts` (summarization guardrail).
 12. Build `/api/chat` (`streamText`) and the `useChat` UI backed by `sessionStorage`; add the
     **"New Chat"** reset control; stream a plain LLM reply end-to-end (no tools yet).
-13. Enforce the `MAX_CONTEXT_TOKENS` guardrail (condense old turns) and verify graceful handling of
+13. Enforce the `CHAT_MODEL_CONTEXT_LENGTH` guardrail (condense old turns) and verify graceful handling of
     provider/model errors (§12).
 
 **E. MCP wiring + default Web Search server**
@@ -503,11 +504,15 @@ SUPABASE_SERVICE_ROLE_KEY=your-local-service-role-key   # SERVER-ONLY, never exp
 
 # --- AI models (chat + embeddings both via OpenRouter, provider-agnostic via Vercel AI SDK) ---
 OPENROUTER_API_KEY=...
-CHAT_MODEL_ID=anthropic/claude-3.5-sonnet         # reasoning model
-EMBEDDING_MODEL_ID=openai/text-embedding-3-large  # 3072 dims, routed via OpenRouter
-
-# --- Context guardrail ---
-MAX_CONTEXT_TOKENS=180000        # per-session budget before old turns are summarized
+# Chat model + its token budget. The context window is shared by input AND output,
+# so the app reserves output tokens and summarizes old turns to fit the remainder.
+CHAT_MODEL_ID=qwen/qwen3-235b-a22b-thinking-2507
+CHAT_MODEL_CONTEXT_LENGTH=128000     # ZDR-safe floor (Venice); DeepInfra/Novita allow more
+CHAT_MODEL_MAX_OUTPUT_TOKENS=16384   # ZDR-safe floor (Venice); DeepInfra/Novita allow 32768
+# Embedding model: input token limit (ingestion chunking bound) + output vector size.
+EMBEDDING_MODEL_ID=openai/text-embedding-3-large
+EMBEDDING_MODEL_MAX_INPUT_TOKENS=8191  # max tokens accepted per embed request
+EMBEDDING_MODEL_DIMENSIONS=3072        # vector size; MUST match pgvector vector(N) in every MCP DB
 
 # --- MCP registry bootstrap (seed only; runtime source is public.tools) ---
 MCP_SERVERS=[{"name":"web-search","url":"http://mcp-websearch:3010/mcp"}]
@@ -582,7 +587,7 @@ the UI. Instead:
 | **MCP tool call** | §12.1 — controlled status injected into context; client always `close()`d in `finally`. |
 | **Supabase / DB** (auth, RLS, connection) | Fail **closed** for authorization; user-facing "couldn't verify access, please re-authenticate"; log details server-side. |
 | **Auth / MFA edge cases** | Redirect to the correct step (`/login`, `/mfa/enroll`, `/mfa`) instead of 401/403 dead-ends. |
-| **Context overflow** | `MAX_CONTEXT_TOKENS` guardrail summarizes old turns before the provider rejects the request (§5.3). |
+| **Context overflow** | `CHAT_MODEL_CONTEXT_LENGTH` guardrail summarizes old turns before the provider rejects the request (§5.3). |
 | **Ingestion/extraction** (unsupported/corrupt file) | Skip-and-log; the file is catalogued as "unindexed", never crashes the watcher. |
 | **Client/UI** | React error boundaries around chat/admin; a failed message can be retried without losing the session. |
 
@@ -605,8 +610,8 @@ separate Postgres/pgvector container per MCP server.
 
 | # | Decision |
 |---|---|
-| Q1 | Cloud embeddings accepted as "inference" (Phase 1). **Chat and embeddings both route through OpenRouter via the Vercel AI SDK** (OpenRouter exposes an embeddings API → single `OPENROUTER_API_KEY`, no separate OpenAI key). Chat = `anthropic/claude-3.5-sonnet`; embeddings = `openai/text-embedding-3-large` (`vector(3072)`); chunking 512 tokens / 50 overlap; models via `CHAT_MODEL_ID`/`EMBEDDING_MODEL_ID`. |
-| Q2 | **No** server-side chat persistence. Session-only history in `sessionStorage`; "New Chat" reset; `MAX_CONTEXT_TOKENS` summarization guardrail. `conversations`/`messages` dropped. |
+| Q1 | Cloud embeddings accepted as "inference" (Phase 1). **Chat and embeddings both route through OpenRouter via the Vercel AI SDK** (OpenRouter exposes an embeddings API → single `OPENROUTER_API_KEY`, no separate OpenAI key). Chat = `qwen/qwen3-235b-a22b-thinking-2507` (ZDR-enforced); embeddings = `openai/text-embedding-3-large` (`vector(3072)`); chunking 512 tokens / 50 overlap; models via `CHAT_MODEL_ID`/`EMBEDDING_MODEL_ID`. |
+| Q2 | **No** server-side chat persistence. Session-only history in `sessionStorage`; "New Chat" reset; `CHAT_MODEL_CONTEXT_LENGTH` summarization guardrail. `conversations`/`messages` dropped. |
 | Q3 | Retrieval **only** via each server's `search` MCP tool; Host never queries documents directly. Data manifests + lazy loading. |
 | Q4 | Naming confirmed (`jarvis-app`, `mcp-servers/`, `supabase/`). Each MCP server runs its **own dedicated Postgres/pgvector container** (option A — strongest isolation) holding its `documents`; central DB keeps only identity + registry + RBAC. |
 | Q5 | Provider-agnostic via Vercel AI SDK; model choice entirely in env. |

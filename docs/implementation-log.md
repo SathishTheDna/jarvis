@@ -235,3 +235,98 @@
   * Auth UI uses plain Tailwind-styled inputs + the existing shadcn `Button` (no extra shadcn input/
     card components pulled) to keep the checkpoint self-contained and offline-friendly.
   * Added `turbopack.root` to `next.config.ts` (config-only; required by the root test harness).
+
+---
+
+### Checkpoint 6: Chat + LLM streaming (session-only history)
+* **What was built:**
+  * `jarvis-app/lib/ai/provider.ts` — provider-agnostic model resolution: a single
+    `createOpenRouter({ apiKey })` provider, with `chatModel()` / `embeddingModel()` resolving the
+    concrete models purely from env (`CHAT_MODEL_ID` / `EMBEDDING_MODEL_ID`). `import 'server-only'`
+    keeps the API key server-side.
+  * `jarvis-app/lib/ai/context.ts` — the chat-model context-budget guardrail (§5.3). Derives the
+    input budget from `CHAT_MODEL_CONTEXT_LENGTH − CHAT_MODEL_MAX_OUTPUT_TOKENS − safety margin`,
+    estimates tokens (chars/4), and once over budget condenses the *older* turns into a single summary
+    `system` message (via `generateText`, itself output-capped) while keeping the newest turns —
+    always including the current user prompt — verbatim: a running summary, not a hard truncation.
+  * `jarvis-app/app/api/chat/route.ts` — `streamText` Route Handler (Node runtime). Fail-closed
+    `verifyAal2()` gate first, then `convertToModelMessages` → guardrail → `streamText` →
+    `toUIMessageStreamResponse`. Errors are logged server-side and surfaced to the client as a single
+    friendly sentence (no stack traces): stream errors via `onError`, setup errors (e.g. missing
+    `OPENROUTER_API_KEY`) via a `503` JSON body.
+  * `jarvis-app/lib/auth/guards.ts` — added `verifyAal2()`, a **non-redirecting** aal2 check that
+    returns `{ ok: false }` (vs. the page/layout `requireAal2()` which throws a redirect), so the API
+    route can answer with a proper HTTP status.
+  * `jarvis-app/app/(app)/chat/page.tsx` — `useChat` UI backed by `sessionStorage` (§6.3): restores
+    history on mount (effect, to avoid an SSR/CSR hydration mismatch), persists on every change, and a
+    **"New Chat"** button that stops any stream, clears messages, and removes the stored key. Enter to
+    send, Shift+Enter for newline, Stop button while streaming, friendly inline error banner.
+  * **Deps:** added `@ai-sdk/react@^4` (hosts `useChat` for AI SDK v7).
+* **Issues faced:**
+  * **`@ai-sdk/react` major had to match `ai@7`.** `pnpm add @ai-sdk/react` first pulled `2.0.212`,
+    which depends on `ai@5`; its `DefaultChatTransport`/`ChatTransport` types (SharedV2 metadata) were
+    incompatible with our `ai@7` (SharedV4), failing `tsc`. Fixed by pinning `@ai-sdk/react@^4`
+    (4.0.21), which targets `ai@7`.
+  * **`convertToModelMessages` is async in v7** — it returns `Promise<ModelMessage[]>`, so it must be
+    `await`ed before the guardrail/`streamText`.
+  * **ESLint `react-hooks/set-state-in-effect`.** The hydration effect called a `useState` setter
+    (`setHydrated`) directly. Replaced the `hydrated` state with a `useRef` flag to gate persistence.
+  * **Stale dev-server bundle after the mid-session dep swap.** With `pnpm dev` already running, the
+    `@ai-sdk/react` 2→4 change left a corrupt proxy bundle → every route 500'd with
+    `adapterFn is not a function`. Cleared `.next` and restarted; all routes healthy again. (The
+    production `pnpm build` was always clean — this only affected the long-lived dev process.)
+* **Verified:**
+  * `pnpm lint` clean; `pnpm build` compiled all routes (`/api/chat` dynamic, `/chat` dynamic, Proxy
+    registered), TypeScript passed.
+  * Auth/redirect smoke test (dev): unauthenticated `POST /api/chat`, `GET /chat`, and `GET /` all
+    **307 → `/login`** (proxy layer); `GET /login` → **200**. The route's `verifyAal2()` is the
+    second, aal2-specific fail-closed gate behind the proxy (defense in depth).
+  * **Deferred to manual verify (needs a real key):** live token streaming for "hello", refresh-keeps-
+    history / New-Chat-clears / tab-close-wipes, and the friendly-error path for a bad
+    `OPENROUTER_API_KEY` — all require a populated `OPENROUTER_API_KEY` in `jarvis-app/.env.local`
+    (currently empty) and a signed-in aal2 session.
+* **Deviations:**
+  * **No standalone summarization model call in the normal path.** The guardrail only invokes
+    `generateText` when a session's input actually exceeds the derived input budget (≈ `CHAT_MODEL_
+    CONTEXT_LENGTH − CHAT_MODEL_MAX_OUTPUT_TOKENS`) — typical chats never trigger it, so there is no
+    per-turn summarization cost.
+  * **Unauthenticated `/api/chat` returns a 307 redirect (proxy), not the route's 401.** The proxy
+    intercepts before the handler; the route-level `verifyAal2()` 401 still governs authenticated-but-
+    sub-aal2 calls. Kept as-is (defense in depth) rather than excluding `/api` from the proxy.
+
+### Checkpoint 6 (follow-up): ZDR enforcement + chat message interactions
+* **What was built:**
+  * `jarvis-app/lib/ai/provider.ts` — `chatModel()` now enforces **Zero Data Retention** by passing
+    OpenRouter routing preferences `{ provider: { zdr: true, data_collection: 'deny' } }`: routing is
+    restricted to endpoints that do not retain prompts, and any provider that would store request data
+    is refused. Fail-closed, consistent with the sovereign-assistant posture.
+  * `jarvis-app/app/(app)/chat/page.tsx` — message-level interactions on hover:
+    * **User prompts** show a **Copy** action on hover; the **most recent** user prompt additionally
+      shows an **Edit** action. Older prompts get Copy only.
+    * **Edit** swaps the bubble for an inline `textarea` (Enter submits, Shift+Enter newlines, Escape
+      cancels). Submitting **replaces the turn in place** — it drops that user message and everything
+      after it (its previous answer) via `setMessages(messages.slice(0, index))`, then `sendMessage`
+      resends the edited text so the assistant **regenerates** rather than appending a new turn.
+    * **Assistant replies** reveal a **Copy** action *beneath* the response (Gemini-style layout). The
+      toolbar is suppressed on the assistant message that is actively streaming.
+    * Added a reusable `CopyButton` (ghost `Button` + `lucide-react` `Copy`/`Check`, transient
+      "Copied" feedback via `navigator.clipboard`). Hover reveal uses Tailwind
+      `opacity-0 group-hover:opacity-100 focus-within:opacity-100` (keyboard-focus accessible).
+* **Issues faced:**
+  * None blocking. The edit-in-place relies on `setMessages` updating the chat store synchronously
+    before `sendMessage` reads it, which the AI SDK v7 store guarantees.
+* **Verified:**
+  * `pnpm lint` clean (exit 0); `pnpm build` compiled all routes; TypeScript passed. The OpenRouter
+    provider types confirm `OpenRouterChatSettings.provider.zdr` / `data_collection` exist, so ZDR is
+    type-checked, not string-guessed.
+* **Deviations:**
+  * ZDR is combined with `data_collection: 'deny'` (stricter than the requested `zdr: true` alone) so
+    a provider can neither retain nor collect prompt data — the safer default for this project.
+  * **Chat model changed for ZDR compatibility.** Enforcing `zdr: true` returned `404` for
+    `qwen/qwen3-30b-a3b-thinking-2507` — its only OpenRouter provider (Alibaba) is not a ZDR endpoint.
+    Switched to `qwen/qwen3-235b-a22b-thinking-2507` (same Qwen "thinking" family), which has three ZDR
+    endpoints (DeepInfra 262144/32768, Novita 131072/32768, Venice 128000/16384). Because ZDR routing
+    may land on any of them, `CHAT_MODEL_CONTEXT_LENGTH`/`CHAT_MODEL_MAX_OUTPUT_TOKENS` are set to the
+    **safe floor** (128000 / 16384) so no request can exceed whichever ZDR endpoint serves it. Verified
+    live: strict `zdr:true` + `data_collection:'deny'` returns a normal completion.
+

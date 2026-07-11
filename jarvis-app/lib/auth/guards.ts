@@ -37,3 +37,28 @@ export async function requireAal2() {
 
   return { supabase, claims: claimsData.claims }
 }
+
+/**
+ * Non-redirecting `aal2` check for API route handlers. Unlike {@link requireAal2}
+ * (which throws a redirect suited to page/layout rendering), this returns a plain
+ * result so a Route Handler can answer with a proper HTTP status. Fail-closed:
+ * any missing session, error, or sub-`aal2` level yields `{ ok: false }`.
+ */
+export async function verifyAal2(): Promise<
+  | { ok: true; supabase: Awaited<ReturnType<typeof createClient>>; claims: Record<string, unknown> }
+  | { ok: false }
+> {
+  const supabase = await createClient()
+
+  const { data: claimsData } = await supabase.auth.getClaims()
+  if (!claimsData?.claims) {
+    return { ok: false }
+  }
+
+  const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (error || !aal || aal.currentLevel !== 'aal2') {
+    return { ok: false }
+  }
+
+  return { ok: true, supabase, claims: claimsData.claims }
+}
