@@ -1,0 +1,38 @@
+# Next.js
+/.next/
+/out/
+next-env.d.ts
+
+# Dependencies
+/node_modules/
+.pnpm-store/
+
+# Production build
+/build
+/dist
+
+# Environment (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# TypeScript
+*.tsbuildinfo
+
+# Generated Supabase types are committed intentionally; keep this note.
+# supabase-types.ts  <- committed on purpose (generated, but tracked)
+
+# Testing
+/coverage
+/playwright-report
+/test-results
+
+# Vercel
+.vercel
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

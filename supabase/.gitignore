@@ -1,0 +1,19 @@
+# Supabase self-hosted stack — never commit secrets or runtime data.
+
+# Stack secrets (generated per environment)
+.env
+.env.*
+!.env.example
+
+# Postgres / storage runtime volumes bind-mounted by docker-compose
+volumes/
+pgdata/
+db-data/
+storage/
+
+# Logs
+*.log
+
+# Supabase CLI local artifacts
+.branches/
+.temp/

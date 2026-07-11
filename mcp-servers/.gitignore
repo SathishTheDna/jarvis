@@ -1,0 +1,27 @@
+# MCP servers (one subfolder per server) — shared ignore rules.
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Per-server database + runtime volumes (each server owns its own pgvector container)
+volumes/
+pgdata/
+db-data/
+
+# Playwright browser cache / scrape artifacts (web-search server)
+.playwright/
+.cache/
+
+# Logs
+*.log

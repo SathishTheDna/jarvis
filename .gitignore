@@ -1,0 +1,47 @@
+# ---- Secrets / environment ----
+.env
+.env.*
+!.env.example
+*.local
+
+# ---- Node ----
+node_modules/
+.pnpm-store/
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ---- Build output ----
+dist/
+build/
+out/
+.next/
+.turbo/
+*.tsbuildinfo
+
+# ---- Test / coverage ----
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+.playwright/
+
+# ---- Docker / Supabase volumes (runtime data must never be committed) ----
+**/volumes/
+**/pgdata/
+**/db-data/
+docker-data/
+
+# ---- Logs ----
+logs/
+*.log
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
