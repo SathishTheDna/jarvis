@@ -330,3 +330,66 @@
     **safe floor** (128000 / 16384) so no request can exceed whichever ZDR endpoint serves it. Verified
     live: strict `zdr:true` + `data_collection:'deny'` returns a normal completion.
 
+---
+
+### Checkpoint 7: MCP client infrastructure
+* **What was built:**
+  * `jarvis-app/lib/mcp/registry.ts` — `loadActiveServers(supabase)` reads the active MCP servers from
+    the central registry (`public.tools` where `is_active = true`) and normalizes each row to a
+    camelCase `McpServer` (`id`, `name`, `description`, `endpointUrl`, `rootFolderPath`). The Supabase
+    client is injected (not created inside), so the query runs under the caller's own RLS context and
+    the module stays side-effect free and unit-testable. Throws on a query error so the caller can fail
+    closed. The DB is the single runtime source of truth — server URLs are never hard-coded (§5.1).
+  * `jarvis-app/lib/mcp/authorize.ts` — the **fail-closed binary RBAC gate** (§5.5).
+    `authorizedToolIds(supabase, userId)` resolves the user's granted `tool_id`s from
+    `public.user_tool_access`; it returns an **empty set** on a missing user id (no query issued), a
+    query error, or no rows — access is never widened on failure. `authorizeServers(supabase, userId,
+    servers)` filters the active registry down to only the granted servers, yielding `[]` for an
+    unconfigured user (least privilege → the model gets no tool surface).
+  * `jarvis-app/lib/mcp/client.ts` — the embedded MCP Client (§5.2). `connectServer(server)` opens one
+    `createMCPClient` per server over **Streamable HTTP** (`transport.type: 'http'`), naming the client
+    `jarvis-host` and defaulting `maxRetries` to `0` (raised only for idempotent reads).
+    `withServerClient(server, fn)` runs a callback with the client and **always `close()`s it in
+    `finally`**, so no transport leaks even when `fn` throws.
+  * `jarvis-app/lib/mcp/resilience.ts` — the graceful-offline wrapper (§12.1). `wrap(tool, fn,
+    { timeoutMs })` bounds each interaction with an `AbortController`-backed timeout, races it against
+    the call, and **converts any throw/timeout into a controlled `{ status: 'unavailable', tool,
+    reason }`** (`reason` ∈ `offline` | `timeout` | `error`) instead of re-throwing; successes pass
+    through untouched. Network-level failures (e.g. `ECONNREFUSED`, `fetch failed`) classify as
+    `offline`; timeouts as `timeout`. Offline/timeout events are logged server-side for the audit
+    trail. Exposes an `isUnavailable()` type guard. All four modules `import 'server-only'`.
+  * `jarvis-app/.env.example` + `.env.local` — added the optional `MCP_TOOL_TIMEOUT_MS` (default
+    `10000`) and `MCP_MAX_RETRIES` (default `0`) resilience knobs, documented in the MCP block.
+  * **Unit test (repo root):** `tests/mcp-infra.test.mjs` — pure, in-isolation (no DB, no network, no
+    Next runtime). Proves `authorize` returns `[]`/empty for a user with no grants, skips the query for
+    an empty user id, **fails closed on a query error**, and returns exactly the granted servers when
+    grants exist (via a fake PostgREST builder); and that `wrap()` converts a throw → `reason:'error'`,
+    a connection failure → `reason:'offline'`, and a timeout → `reason:'timeout'` (aborting the wrapped
+    call) while passing a successful result straight through. Added the `test:mcp` script to the root
+    `package.json`.
+  * **Verified:** `node --conditions=react-server tests/mcp-infra.test.mjs` → **ALL MCP-INFRA
+    ASSERTIONS PASSED** (9 assertion groups). `pnpm lint` clean (exit 0); `pnpm build` compiled all
+    routes and TypeScript passed with the four new modules in the tree.
+* **Issues faced:**
+  * **`server-only` throws under plain Node.** The MCP modules `import 'server-only'`, whose package
+    resolves to a throwing `index.js` on the `default` export condition and to an empty marker only
+    under the `react-server` condition. The root unit test therefore runs with
+    `node --conditions=react-server` so the import is a no-op; no new dependency was needed (Node
+    resolves `server-only` from `jarvis-app/node_modules`).
+  * **Cross-package `.ts` import from the root test.** Node 24's built-in type stripping + ES-module
+    syntax detection lets the `.mjs` test import the app's `.ts` sources directly; the only runtime
+    imports in the tested modules are `server-only` (all other imports are `import type`, fully elided
+    on strip). Node prints a one-line `MODULE_TYPELESS_PACKAGE_JSON` performance warning (harmless) —
+    left as-is rather than adding `"type": "module"` to `jarvis-app/package.json` (which could affect
+    Next.js config-file resolution).
+* **Deviations:**
+  * **Dependency injection over module-level clients.** `registry.ts`/`authorize.ts` take the Supabase
+    client as a parameter instead of importing a singleton, so the RBAC/registry logic is unit-testable
+    without a live DB and always runs under the caller's RLS context. Not spelled out in the plan, but
+    consistent with the fail-closed, testable-in-isolation intent of CP7.
+  * **`withServerClient` helper added** alongside the plan's `connectServer`, to encode the §5.2
+    "close on finish" rule as a `try/finally` so callers can't forget to close a transport.
+  * **Tool-definition fingerprinting deferred.** §5.2 mentions `fingerprintTools`/`detectToolDrift`;
+    the plan's CP7 "Do" list and unit-test scope cover only registry/authorize/client/resilience, and
+    step 16 (CP-later) tracks the drift check — kept out of CP7 to match the stated scope.
+

@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Repo-root test harness for Project Jarvis backend flows (run from the repo root).",
   "scripts": {
-    "test:auth": "node tests/auth-flow.test.mjs"
+    "test:auth": "node tests/auth-flow.test.mjs",
+    "test:mcp": "node --conditions=react-server tests/mcp-infra.test.mjs"
   },
   "devDependencies": {
     "@supabase/supabase-js": "^2.110.2",
