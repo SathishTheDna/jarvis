@@ -1,10 +1,12 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useActionState } from 'react'
 import { useRouter } from 'next/navigation'
 
 import { Button } from '@/components/ui/button'
+import { PasswordStrengthMeter } from '@/components/password-strength'
+import { PASSWORD_MIN_LENGTH } from '@/lib/auth/password'
 import { createClient } from '@/lib/supabase/client'
 
 import { completePasswordChange, type ActionResult } from '../../(admin)/admin/actions'
@@ -21,6 +23,7 @@ const inputClass =
  */
 export default function UpdatePasswordPage() {
   const router = useRouter()
+  const [password, setPassword] = useState('')
   const [state, formAction, pending] = useActionState<ActionResult | null, FormData>(
     completePasswordChange,
     null,
@@ -64,9 +67,12 @@ export default function UpdatePasswordPage() {
               type="password"
               autoComplete="new-password"
               required
-              minLength={8}
+              minLength={PASSWORD_MIN_LENGTH}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
               className={inputClass}
             />
+            <PasswordStrengthMeter password={password} />
           </div>
           <div className="space-y-2">
             <label htmlFor="confirm" className="text-sm font-medium">
@@ -78,7 +84,7 @@ export default function UpdatePasswordPage() {
               type="password"
               autoComplete="new-password"
               required
-              minLength={8}
+              minLength={PASSWORD_MIN_LENGTH}
               className={inputClass}
             />
           </div>

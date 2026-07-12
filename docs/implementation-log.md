@@ -1009,3 +1009,23 @@
   shown in the roster + temp password issued + Web Search auto-granted; the DB immutability trigger
   **rejected** a direct `UPDATE ... SET name='Hacker'` (`ERROR: public.users.name is immutable once
   set`). Test user removed afterward (clean single-admin state restored). `tsc` + `eslint` clean.
+* **Follow-up feature — password-strength security check:** every place a **user chooses** a password
+  now enforces a strength policy. New isomorphic module
+  [lib/auth/password.ts](jarvis-app/lib/auth/password.ts) exports the single source of truth —
+  `PASSWORD_RULES` (≥12 chars, lower, upper, digit, symbol), `validatePasswordStrength()` (authoritative,
+  also rejects a single repeated character), and `scorePassword()` (Weak→Strong for the meter). The two
+  server actions that accept a user-entered password — `completePasswordChange` (forced set-password on
+  `/update-password`) and `changeOwnPassword` (admin's own change on the per-user page), both in
+  [actions.ts](<jarvis-app/app/(admin)/admin/actions.ts>) — replaced the old
+  `password.length < 8` check with `validatePasswordStrength()`, so the policy is enforced server-side
+  regardless of the client. A new client component
+  [components/password-strength.tsx](jarvis-app/components/password-strength.tsx) (`PasswordStrengthMeter`)
+  renders a live four-segment bar + per-rule ✓/✗ checklist and is mounted in both forms
+  ([update-password/page.tsx](<jarvis-app/app/(auth)/update-password/page.tsx>) and
+  `ChangeOwnPasswordControl` in
+  [reset-password.tsx](<jarvis-app/app/(admin)/admin/users/[id]/reset-password.tsx>)); the inputs'
+  `minLength` was raised from 8 to `PASSWORD_MIN_LENGTH` (12). Admin-generated **temporary** passwords
+  (`generateTempPassword()` = `randomBytes(18).base64url + 'aA1!'`, ~28 chars with all classes) already
+  satisfy the policy, so no reset/create flow breaks. **Verified** in the browser: typing `abc` showed
+  **Weak** with all five requirements unmet; `Str0ng!Passw0rd#2026` flipped to **Strong** with every
+  requirement met. `tsc` + `eslint` clean.

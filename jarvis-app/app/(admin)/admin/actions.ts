@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 
 import { requireAdmin } from '@/lib/auth/guards'
+import { validatePasswordStrength } from '@/lib/auth/password'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 
@@ -274,8 +275,9 @@ export async function changeOwnPassword(
 
   const password = String(formData.get('password') ?? '')
   const confirm = String(formData.get('confirm') ?? '')
-  if (password.length < 8) {
-    return { ok: false, message: 'Password must be at least 8 characters.' }
+  const strength = validatePasswordStrength(password)
+  if (!strength.ok) {
+    return { ok: false, message: strength.message }
   }
   if (password !== confirm) {
     return { ok: false, message: 'Passwords do not match.' }
@@ -305,8 +307,9 @@ export async function completePasswordChange(
 ): Promise<ActionResult> {
   const password = String(formData.get('password') ?? '')
   const confirm = String(formData.get('confirm') ?? '')
-  if (password.length < 8) {
-    return { ok: false, message: 'Password must be at least 8 characters.' }
+  const strength = validatePasswordStrength(password)
+  if (!strength.ok) {
+    return { ok: false, message: strength.message }
   }
   if (password !== confirm) {
     return { ok: false, message: 'Passwords do not match.' }

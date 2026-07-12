@@ -12,6 +12,8 @@ import {
   type ActionResult,
   type CredentialResult,
 } from '../../actions'
+import { PasswordStrengthMeter } from '@/components/password-strength'
+import { PASSWORD_MIN_LENGTH } from '@/lib/auth/password'
 import { TempPasswordDialog } from '../../temp-password-dialog'
 
 const inputClass =
@@ -24,6 +26,7 @@ const inputClass =
  * re-enrollment.
  */
 export function ChangeOwnPasswordControl() {
+  const [password, setPassword] = useState('')
   const [state, formAction, pending] = useActionState<ActionResult | null, FormData>(
     changeOwnPassword,
     null,
@@ -47,9 +50,12 @@ export function ChangeOwnPasswordControl() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={PASSWORD_MIN_LENGTH}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
             className={inputClass}
           />
+          <PasswordStrengthMeter password={password} />
         </div>
         <div className="space-y-1">
           <label htmlFor="self-confirm" className="text-xs font-medium">
@@ -61,7 +67,7 @@ export function ChangeOwnPasswordControl() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={PASSWORD_MIN_LENGTH}
             className={inputClass}
           />
         </div>
