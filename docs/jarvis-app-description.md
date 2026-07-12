@@ -95,7 +95,8 @@ jarvis/
 ├── mcp-servers/                # One subfolder per MCP server (each owns its DB + Docker service)
 │   ├── web-search/             # Phase 1: default Web Search server (SearXNG + scrape → markdown)
 │   │   ├── src/                # MCP server (search_web, fetch_page_content)
-│   │   ├── migrations/         # Its OWN db (fetch_cache, search_audit)
+│   │   │                       # operational state (fetch_cache, search_audit) lives in the
+│   │   │                       # central DB `websearch` schema — no own container
 │   │   ├── Dockerfile
 │   │   └── .env
 │   └── file-knowledge/         # Phase 2: local RAG server — watches files/, embeds → its own pgvector
@@ -503,8 +504,9 @@ Uses Supabase GoTrue (self-hosted) + `@supabase/ssr`. MFA is **mandatory for all
 16. Add tool-definition fingerprint/drift check (§5.2) and **graceful offline handling** (§12):
     unreachable/timed-out servers inject a controlled status message instead of throwing.
 17. Add the **SearXNG** service to `docker-compose.yml` (`format=json` enabled, internal-only).
-18. Build the **Web Search MCP server** (`mcp-servers/web-search/`, §5.7): its own Postgres
-    container + migrations (`fetch_cache`, `search_audit`); `search_web` (SearXNG) and
+18. Build the **Web Search MCP server** (`mcp-servers/web-search/`, §5.7): its operational state
+    (`fetch_cache`, `search_audit`) lives in a dedicated `websearch` schema in the central DB
+    (`supabase/migrations/0010_web_search_state.sql`, no own container); `search_web` (SearXNG) and
     `fetch_page_content` (Playwright → Readability → Turndown) tools with strict Zod schemas.
 19. Register web-search in `public.tools` (migration) and grant it to admins in `user_tool_access`
     (§8); verify the binary RBAC gate (zero tools when unauthorized) and the offline path (stop
@@ -548,7 +550,7 @@ MCP_SERVERS=[{"name":"web-search","url":"http://mcp-websearch:3010/mcp"}]
 
 # --- Web Search server env lives in mcp-servers/web-search/.env, e.g.: ---
 # SEARXNG_URL=http://searxng:8080
-# WEB_SEARCH_DB_URL=postgres://user:pass@web-search-db:5432/websearch
+# DATABASE_URL=postgres://postgres:pass@db:5432/postgres   # central DB, `websearch` schema
 # FETCH_MAX_CHARS=8000        # cap on returned markdown per page
 # SEARCH_MAX_RESULTS=10
 ```
@@ -649,4 +651,4 @@ separate Postgres/pgvector container per MCP server.
 | Q8 | Office text extraction **included** (`docx` via mammoth, `xlsx` via SheetJS); audio/image/video catalogued only. |
 | Q9 | pnpm + Node LTS (`.nvmrc` + `engines`); pnpm workspaces ready. |
 | Q10 | First admin promoted manually in Supabase Studio; no seeding code. |
-| WS | **Default Web Search** added as an independent MCP server (`mcp-servers/web-search/`): SearXNG (`format=json`) + Playwright/Readability/Turndown scrape; two tools `search_web` / `fetch_page_content`; own Postgres DB (Q4 = A); auto-registered in `public.tools` + granted to admins; graceful offline via injected status; SSRF-hardened fetch. Local file search stays the priority. Never hardcoded into the Host/AI SDK. |
+| WS | **Default Web Search** added as an independent MCP server (`mcp-servers/web-search/`): SearXNG (`format=json`) + Playwright/Readability/Turndown scrape; two tools `search_web` / `fetch_page_content`; operational state (`fetch_cache`, `search_audit`) in a dedicated `websearch` schema in the central DB (no own container); auto-registered in `public.tools` + granted to admins; graceful offline via injected status; SSRF-hardened fetch. Local file search stays the priority. Never hardcoded into the Host/AI SDK. |

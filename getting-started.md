@@ -43,7 +43,6 @@ openssl rand -base64 48   # -> POSTGRES_PASSWORD
 openssl rand -base64 48   # -> JWT_SECRET   (used to sign the API keys below)
 openssl rand -base64 48   # -> SECRET_KEY_BASE
 openssl rand -hex 8       # -> REALTIME_DB_ENC_KEY  (must be 16 chars)
-openssl rand -hex 24      # -> WEB_SEARCH_DB_PASSWORD  (the web-search server's own DB)
 ```
 
 Then mint the **`ANON_KEY`** and **`SERVICE_ROLE_KEY`** — HS256 JWTs signed with the `JWT_SECRET` you
@@ -78,16 +77,16 @@ docker compose up -d --wait
 ```
 
 All containers (`jarvis-db`, `jarvis-auth`, `jarvis-rest`, `jarvis-realtime`, `jarvis-storage`,
-`jarvis-kong`, `jarvis-studio`, `jarvis-searxng`, `jarvis-web-search-db`, `jarvis-mcp-websearch`, …)
+`jarvis-kong`, `jarvis-studio`, `jarvis-searxng`, `jarvis-mcp-websearch`, …)
 should report healthy. The database init scripts in [supabase/db/](supabase/db) run automatically
 on first boot.
 
-> The **Web Search MCP server** (`jarvis-mcp-websearch`) and its **own Postgres**
-> (`jarvis-web-search-db`) are part of this same stack. That DB is separate from the central Jarvis
-> DB and holds only operational state (`fetch_cache`, `search_audit`); its migration
-> ([mcp-servers/web-search/migrations/0001_state.sql](mcp-servers/web-search/migrations/0001_state.sql))
-> is applied **automatically** on first boot (no manual step). The first `mcp-websearch` boot builds a
-> Playwright image and may take a few minutes.
+> The **Web Search MCP server** (`jarvis-mcp-websearch`) is part of this same stack. It has **no
+> dedicated Postgres**: its operational state (`fetch_cache`, `search_audit`) lives in a dedicated
+> `websearch` schema **inside the central Jarvis DB**, created by
+> [supabase/migrations/0010_web_search_state.sql](supabase/migrations/0010_web_search_state.sql)
+> when you apply the migrations in §2.5 below. The first `mcp-websearch` boot builds a Playwright
+> image and may take a few minutes.
 
 ### 2.5 Apply the migrations
 
@@ -100,7 +99,8 @@ Get-ChildItem .\migrations\*.sql | Sort-Object Name | ForEach-Object {
 ```
 
 This creates `public.users`, `public.tools`, `public.user_tool_access`, enables Row Level Security,
-and installs the identity-sync triggers.
+installs the identity-sync triggers, and creates the `websearch` schema (web-search operational
+state) in the central DB.
 
 ### Ports
 
@@ -112,9 +112,9 @@ and installs the identity-sync triggers.
 | SearXNG (private search) | http://localhost:8080 (loopback only) |
 | Web Search MCP server | http://localhost:3010/mcp (loopback only) |
 
-> The web-search server's Postgres (`jarvis-web-search-db`) has **no host port** — it is reachable
-> only inside the compose network. Inspect it with `docker exec -it jarvis-web-search-db psql -U
-> websearch -d websearch`.
+> The web-search server keeps no dedicated Postgres — its operational state lives in the `websearch`
+> schema of the central Jarvis DB (`docker exec -it jarvis-db psql -U postgres -d postgres -c '\dt
+> websearch.*'`).
 
 ### 2.6 User provisioning is out-of-band (Zero-Email)
 

@@ -165,26 +165,31 @@ level. Consequences:
 
 - **Knowledge servers** (e.g. engineering docs) hold a `documents` table (`vector(3072)`, HNSW,
   OpenAI `text-embedding-3-large` via OpenRouter). No `tool_id` column — the whole DB *is* the bucket.
-- **The Web-Search server** also gets its own database per the Q4 rule, even though its data is the
-  live public internet. Its DB holds only lightweight **operational state** (optional result/page
-  cache + an audit log), never a corpus of embeddings. See §6.
-- **Teardown:** removing a server = removing its container + volume, with zero impact on the central
-  stack or other servers.
+- **The Web-Search server** does NOT get its own database. Its data is the live public internet, so it
+  keeps only lightweight **operational state** (optional result/page cache + an audit log), which is
+  consolidated into a dedicated **`websearch` schema inside the central Supabase stack** — no separate
+  Postgres container. See §6.
+- **Teardown:** removing a knowledge server = removing its container + volume, with zero impact on the
+  central stack or other servers.
 - **Provisioning:** each server folder under `mcp-servers/<name>/` ships its own
   `docker-compose.yml` fragment (or service block) + its own `migrations/`.
 
 ---
 
-## 6. Web-Search Server Database
+## 6. Web-Search Server Operational State
 
-The web-search MCP server (`mcp-servers/web-search/`) owns a small Postgres DB used purely for
-**operational efficiency and auditability** — not for storing a searchable corpus:
+The web-search MCP server (`mcp-servers/web-search/`) uses a small set of tables purely for
+**operational efficiency and auditability** — not for storing a searchable corpus. To honour the
+low-memory constraint there is **no dedicated Postgres container**; these tables live in a dedicated
+**`websearch` schema inside the central Jarvis DB** (`jarvis-db`), applied via
+`supabase/migrations/0010_web_search_state.sql`:
 
 ```sql
--- Lives in the web-search server's OWN Postgres container, not the central DB.
+-- Lives in the `websearch` schema of the CENTRAL Jarvis DB (no separate container).
+CREATE SCHEMA IF NOT EXISTS websearch;
 
 -- Optional: short-lived cache of cleaned page markdown to avoid re-scraping.
-CREATE TABLE fetch_cache (
+CREATE TABLE websearch.fetch_cache (
   url          text PRIMARY KEY,
   markdown     text NOT NULL,
   fetched_at   timestamptz DEFAULT now(),
@@ -192,7 +197,7 @@ CREATE TABLE fetch_cache (
 );
 
 -- Optional: audit trail of searches for the enterprise (no PII beyond the query).
-CREATE TABLE search_audit (
+CREATE TABLE websearch.search_audit (
   id           uuid DEFAULT gen_random_uuid() PRIMARY KEY,
   query        text NOT NULL,
   result_count int,

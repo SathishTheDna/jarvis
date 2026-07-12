@@ -19,7 +19,7 @@ export const config = {
   port: int('PORT', 3010),
   /** Private SearXNG JSON endpoint (no trailing slash). */
   searxngUrl: str('SEARXNG_URL', 'http://searxng:8080').replace(/\/+$/, ''),
-  /** This server's own Postgres (operational state only); empty ⇒ DB disabled. */
+  /** Central Jarvis Postgres (operational state in the `websearch` schema); empty ⇒ DB disabled. */
   databaseUrl: process.env.DATABASE_URL ?? '',
   /** Hard cap on results returned by `search_web`. */
   searchMaxResults: int('SEARCH_MAX_RESULTS', 10),

@@ -186,10 +186,11 @@ The model searches first, then fetches only the specific URL(s) worth reading in
 markdown sizes are capped for token efficiency. The `fetch_page_content` scraper is SSRF-hardened
 (only `http`/`https`; private/loopback/link-local/metadata IP ranges blocked).
 
-### 9.4 Own database (Q4 = A)
-Per the isolation rule, this server owns its **own Postgres container** holding only operational
-state — an optional page cache (`fetch_cache`) and a `search_audit` log — not a vector corpus. See
-[supabase-description.md](supabase-description.md) §6.
+### 9.4 Operational state (central `websearch` schema)
+Because its data is the live public internet, this server does **not** get its own Postgres container.
+It keeps only lightweight operational state — an optional page cache (`fetch_cache`) and a
+`search_audit` log, not a vector corpus — in a dedicated **`websearch` schema inside the central
+Jarvis DB**. See [supabase-description.md](supabase-description.md) §6.
 
 ### 9.5 Registration & default access
 A migration auto-registers the server in `public.tools`; a trigger/bootstrap grants it to every

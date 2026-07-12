@@ -1294,3 +1294,24 @@
   handler logging its shutdown (graceful, no SIGKILL wait). The read-only miniserve still serves
   (`GET :8081 → HTTP 200`) and `GET :3020/healthz → {"status":"ok"}`; all three file-knowledge services
   came up healthy after the rebuild.
+
+---
+
+### Change: Web Search DB consolidated into the central Jarvis DB
+* **What changed:** To honour the low memory/VRAM constraint, the dedicated `jarvis-web-search-db`
+  Postgres container (and its `web-search-db-data` volume) was **dropped**. The web-search operational
+  state (`fetch_cache` + `search_audit`) now lives in a new dedicated **`websearch` schema inside the
+  central Jarvis DB** (`jarvis-db`), superseding the CP9 per-server DB described above.
+  * **Migration:** relocated `mcp-servers/web-search/migrations/0001_state.sql` →
+    `supabase/migrations/0010_web_search_state.sql`, rewritten to `CREATE SCHEMA websearch` +
+    `websearch.fetch_cache` / `websearch.search_audit`; old file + folder removed.
+  * **Compose:** removed the `web-search-db` service and `web-search-db-data` volume;
+    `mcp-websearch` now `depends_on` the central `db` + `searxng`, and its `DATABASE_URL` points at
+    `postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}`.
+  * **Env:** removed `WEB_SEARCH_DB_PASSWORD` from `supabase/.env(.example)`.
+  * **Server code:** `src/db.ts` now qualifies queries with the `websearch.` schema; `src/config.ts`
+    and `.env.example` comments updated. Docs (supabase/jarvis/jarvis-app descriptions,
+    getting-started, implementation-steps) scrubbed of the "own Postgres container" claim.
+* **Verified:** `docker compose config --quiet` OK; `tsc --noEmit` clean for the web-search server;
+  migration `0010` applied to `jarvis-db`; stack recreated with `--remove-orphans` and the orphaned
+  `jarvis-supabase_web-search-db-data` volume removed.

@@ -584,6 +584,34 @@ re-onboarding), plus the admin lockout-recovery block verified against the live 
 
 ---
 
+## CP15 — Consolidate Web Search state into the central DB
+
+**Goal:** honour the low memory/VRAM constraint by dropping the dedicated web-search Postgres
+container and moving its operational state into the central Jarvis DB.
+
+- Remove the `web-search-db` service + `web-search-db-data` volume from `supabase/docker-compose.yml`;
+  point `mcp-websearch` at the central `db` (`depends_on: db + searxng`, `DATABASE_URL` →
+  `postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}`).
+- Remove `WEB_SEARCH_DB_PASSWORD` from `supabase/.env(.example)`.
+- Relocate `mcp-servers/web-search/migrations/0001_state.sql` →
+  `supabase/migrations/0010_web_search_state.sql`, rewritten to create a dedicated `websearch` schema
+  plus `websearch.fetch_cache` + `websearch.search_audit`.
+- Update the web-search server (`src/db.ts`) to qualify its queries with the `websearch.` schema.
+- Scrub the "own Postgres container" claim from the descriptions + getting-started docs.
+
+**Verify:**
+```powershell
+Get-Content .\supabase\migrations\0010_web_search_state.sql -Raw | docker exec -i jarvis-db psql -v ON_ERROR_STOP=1 -U postgres -d postgres
+docker compose -f supabase/docker-compose.yml config --quiet   # valid
+docker compose up -d --build --remove-orphans                  # drops jarvis-web-search-db
+docker volume rm jarvis-supabase_web-search-db-data            # reclaim the orphaned volume
+node mcp-servers/web-search/test/mcp-connection.test.mjs        # expect "ALL MCP-CONNECTION ASSERTIONS PASSED"
+```
+
+**Commit:** `refactor(web-search): consolidate operational state into central DB`
+
+---
+
 ## Appendix — Test dependency summary
 
 | Test | Package(s) | Location |

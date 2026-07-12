@@ -243,34 +243,6 @@ services:
         max-file: "1"
 
   # ---------------------------------------------------------------------------
-  # Web Search MCP server — its OWN Postgres (operational state only: fetch_cache
-  # + search_audit). Kept fully separate from the central Jarvis DB. The state
-  # migration is applied automatically on first boot via docker-entrypoint-initdb.
-  # ---------------------------------------------------------------------------
-  web-search-db:
-    image: postgres:17-alpine
-    container_name: jarvis-web-search-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: websearch
-      POSTGRES_USER: websearch
-      POSTGRES_PASSWORD: ${WEB_SEARCH_DB_PASSWORD}
-    volumes:
-      - web-search-db-data:/var/lib/postgresql/data
-      - ../mcp-servers/web-search/migrations/0001_state.sql:/docker-entrypoint-initdb.d/0001_state.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U websearch -d websearch"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    logging:
-      driver: json-file
-      options:
-        max-size: "1m"
-        max-file: "1"
-
-  # ---------------------------------------------------------------------------
   # Web Search MCP server (§9.1) — SearXNG-backed discovery + Playwright scrape
   # → Markdown, exposed over Streamable HTTP at /mcp. Host port bound to LOOPBACK
   # ONLY so it is never reachable from the LAN/public network.
@@ -281,7 +253,7 @@ services:
     container_name: jarvis-mcp-websearch
     restart: unless-stopped
     depends_on:
-      web-search-db:
+      db:
         condition: service_healthy
       searxng:
         condition: service_healthy
@@ -290,7 +262,9 @@ services:
     environment:
       PORT: "3010"
       SEARXNG_URL: http://searxng:8080
-      DATABASE_URL: postgres://websearch:${WEB_SEARCH_DB_PASSWORD}@web-search-db:5432/websearch
+      # Operational state (fetch_cache + search_audit) lives in the `websearch`
+      # schema of the central Jarvis DB — no dedicated Postgres container.
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
       SEARCH_MAX_RESULTS: "10"
       FETCH_MAX_CHARS: "20000"
     healthcheck:
@@ -429,5 +403,4 @@ services:
 
 volumes:
   db-data:
-  web-search-db-data:
   file-knowledge-db-data:
