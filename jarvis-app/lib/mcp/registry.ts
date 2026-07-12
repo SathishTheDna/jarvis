@@ -18,6 +18,13 @@ export type McpServer = {
   /** Internal Streamable-HTTP endpoint (e.g. `http://mcp-websearch:3010/mcp`). */
   endpointUrl: string
   rootFolderPath: string
+  /**
+   * Corpus tag for a folder-as-a-corpus row (file-knowledge). `null` for
+   * ordinary single-endpoint servers (e.g. web search). Many corpus rows share
+   * one `endpointUrl`; the Host groups by endpoint and binds the granted corpora
+   * out-of-band so the multi-corpus server is connected exactly once.
+   */
+  corpus: string | null
 }
 
 /**
@@ -56,7 +63,7 @@ export async function loadActiveServers(
 ): Promise<McpServer[]> {
   const { data, error } = await supabase
     .from('tools')
-    .select('id, name, description, endpoint_url, root_folder_path')
+    .select('id, name, description, endpoint_url, root_folder_path, corpus')
     .eq('is_active', true)
 
   if (error) {
@@ -69,5 +76,6 @@ export async function loadActiveServers(
     description: row.description,
     endpointUrl: toReachableEndpoint(row.endpoint_url),
     rootFolderPath: row.root_folder_path,
+    corpus: row.corpus,
   }))
 }

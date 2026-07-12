@@ -1511,3 +1511,42 @@
     NULL` (DELETE 2); `files/` back to just `.gitkeep`.
 * **Not committed** (per workflow — the user commits manually). Suggested message:
   `feat(host): tools.corpus column + read-only folder->registry reconciliation (default-off)`.
+
+### Checkpoint 23: Host search orchestration (connect-once, corpora-header injection)
+
+* **What was built:**
+  * **`jarvis-app/lib/mcp/registry.ts`**: `McpServer` gained `corpus: string | null`; `loadActiveServers`
+    now selects `corpus` and maps it. Many corpus rows share one `endpointUrl`; non-corpus servers
+    (web search) keep `corpus = null`.
+  * **`jarvis-app/lib/mcp/tools.ts`**: `gatherAuthorizedTools` now **groups granted servers by
+    `endpointUrl`** and connects each physical endpoint exactly once. For an endpoint whose granted rows
+    carry a `corpus`, the caller's (deduped) corpora are bound out-of-band via the request header
+    `x-jarvis-corpora = base64(JSON(corpora))` (new `encodeCorporaHeader`, byte-compatible with the
+    server's `decodeCorporaHeader`), so the LLM sees a single `search` tool and can never widen the folder
+    set. **Zero granted corpora ⇒ that endpoint is not connected at all** (no `search` tool).
+    `connectServerTools(server, headers?)` threads the optional headers into `connectServer`.
+  * **`jarvis-app/lib/mcp/client.ts`**: already accepted optional per-request `headers` on `connectServer`
+    (added earlier) — no change needed. `authorize.ts` unchanged (corpus rows are ordinary grants).
+* **Issues faced:** Running the throwaway verifier in plain `node` failed — `tools.ts` uses extensionless
+  relative imports (`./authorize`) and the `@/` alias, which node's native TS type-stripping can't resolve.
+  Solved by running through tsx's JS CLI entry
+  (`mcp-servers/file-knowledge/node_modules/tsx/dist/cli.mjs`, tsx honours `tsconfig` paths + extensions)
+  with `NODE_OPTIONS=--conditions=react-server` so `server-only` resolves to its empty react-server export.
+  Also, the MCP `search` result is `{ content: [{ type:'text', text: '<json>' }] }`, so results must be
+  read from `content[0].text` (JSON-parsed), not a top-level `.results`.
+* **Deviations:** None (`client.ts` header support pre-existed).
+* **Verification (programmatic, throwaway `scripts/cp23-check.mts`, since deleted — ran the REAL
+  `gatherAuthorizedTools` via the tsx CLI + react-server condition against the live file-knowledge
+  container; ingested `files/Sales/pricing.md` + `files/Engineering/architecture.md`, one chunk each):**
+  * `tsc --noEmit` clean; `eslint` clean; `mcp-infra.test.mjs` ALL PASSED.
+  * **Grant Sales only** → tool surface `{search_web, fetch_page_content, search}`; `search(...)` → **1 hit,
+    all `metadata.corpus === "Sales"`**.
+  * **Grant NONE (no corpus)** → surface `{search_web, fetch_page_content}` with **no `search` tool** (the
+    file-knowledge endpoint was not connected).
+  * **Grant Sales + Engineering** → `search` present; **2 hits spanning both corpora** (union), proving the
+    single tool is scoped purely by the header derived from `user_tool_access`.
+  * The admin's original corpus grants (0) were snapshotted and restored. Cleanup: throwaway script + both
+    test folders removed (watcher cleared the rows); `DELETE FROM public.tools WHERE corpus IS NOT NULL`;
+    `corpora.documents` = 0, corpus rows = 0, `files/` back to `.gitkeep`.
+* **Not committed** (per workflow — the user commits manually). Suggested message:
+  `feat(host): single search tool with out-of-band corpora binding from user_tool_access`.

@@ -57,15 +57,19 @@ function wrapTools(serverTools: ToolSet): ToolSet {
 }
 
 /**
- * Connect to one authorized server and adapt its MCP tools. A server that is
+ * Connect to one authorized endpoint and adapt its MCP tools. Optional
+ * `headers` are sent on every request to that endpoint — used to bind the
+ * caller's authorized corpora out-of-band (`x-jarvis-corpora`) so the LLM never
+ * sees or controls which folders are searched. A server that is
  * offline/unreachable at connect time is skipped (logged) rather than failing
  * the whole chat — the model simply proceeds without that server's tools.
  */
 async function connectServerTools(
   server: McpServer,
+  headers?: Record<string, string>,
 ): Promise<{ client: MCPClient; tools: ToolSet } | null> {
   try {
-    const client = await connectServer(server)
+    const client = await connectServer(server, { headers })
     try {
       const tools = await client.tools()
       return { client, tools: wrapTools(tools) }
@@ -81,10 +85,26 @@ async function connectServerTools(
 }
 
 /**
+ * Base64-encode the granted corpora as the `x-jarvis-corpora` header value the
+ * file-knowledge server decodes (base64 → JSON array). Kept byte-for-byte
+ * compatible with `decodeCorporaHeader` on the server.
+ */
+function encodeCorporaHeader(corpora: string[]): string {
+  return Buffer.from(JSON.stringify(corpora)).toString('base64')
+}
+
+/**
  * Discover, RBAC-filter, and connect the MCP tools available to `userId`.
  * Returns the merged tool surface plus an idempotent `close()`. Fail-closed:
  * an unconfigured user — or any RBAC failure upstream — yields zero tools, so
  * the model is handed no tool surface at all (least privilege, §5.5).
+ *
+ * Granted servers are **grouped by endpoint** so a multi-corpus server (many
+ * `public.tools` rows sharing one `endpointUrl`) is connected exactly once. For
+ * such an endpoint the caller's granted corpora are bound out-of-band via the
+ * `x-jarvis-corpora` header, so the LLM sees a single `search` tool and can
+ * never widen the folder set. Zero granted corpora ⇒ that endpoint is not
+ * connected at all (no `search` tool).
  */
 export async function gatherAuthorizedTools(
   supabase: SupabaseClient<Database>,
@@ -93,11 +113,32 @@ export async function gatherAuthorizedTools(
   const servers = await loadActiveServers(supabase)
   const granted = await authorizeServers(supabase, userId, servers)
 
+  // Group granted servers by endpoint (connect-once per physical server).
+  const groups = new Map<string, McpServer[]>()
+  for (const server of granted) {
+    const members = groups.get(server.endpointUrl)
+    if (members) members.push(server)
+    else groups.set(server.endpointUrl, [server])
+  }
+
   const clients: MCPClient[] = []
   let tools: ToolSet = {}
 
-  for (const server of granted) {
-    const connected = await connectServerTools(server)
+  for (const members of groups.values()) {
+    // Corpora granted on this endpoint (deduped). Non-corpus servers → none.
+    const corpora = [
+      ...new Set(
+        members
+          .map((server) => server.corpus)
+          .filter((corpus): corpus is string => corpus !== null),
+      ),
+    ]
+    const headers =
+      corpora.length > 0
+        ? { 'x-jarvis-corpora': encodeCorporaHeader(corpora) }
+        : undefined
+
+    const connected = await connectServerTools(members[0], headers)
     if (!connected) {
       continue
     }
