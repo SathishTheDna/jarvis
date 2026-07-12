@@ -123,81 +123,6 @@ services:
     command: ["postgrest"]
 
   # ---------------------------------------------------------------------------
-  # Realtime — change streams (available; optional for Phase 1).
-  # ---------------------------------------------------------------------------
-  realtime:
-    image: supabase/realtime:v2.112.10
-    container_name: jarvis-realtime
-    restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
-    environment:
-      PORT: 4000
-      DB_HOST: db
-      DB_PORT: 5432
-      DB_USER: supabase_admin
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
-      DB_NAME: ${POSTGRES_DB:-postgres}
-      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
-      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY}
-      API_JWT_SECRET: ${JWT_SECRET}
-      METRICS_JWT_SECRET: ${JWT_SECRET}
-      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
-      ERL_AFLAGS: -proto_dist inet_tcp
-      DNS_NODES: "''"
-      RLIMIT_NOFILE: "10000"
-      APP_NAME: realtime
-      SEED_SELF_HOST: "true"
-      RUN_JANITOR: "true"
-
-  # ---------------------------------------------------------------------------
-  # Storage API — file storage backing Studio's file browsing.
-  # ---------------------------------------------------------------------------
-  storage:
-    image: supabase/storage-api:v1.66.2
-    container_name: jarvis-storage
-    restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
-      rest:
-        condition: service_started
-      imgproxy:
-        condition: service_started
-    environment:
-      ANON_KEY: ${ANON_KEY}
-      SERVICE_KEY: ${SERVICE_ROLE_KEY}
-      POSTGREST_URL: http://rest:3000
-      PGRST_JWT_SECRET: ${JWT_SECRET}
-      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
-      FILE_SIZE_LIMIT: 52428800
-      STORAGE_BACKEND: file
-      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
-      TENANT_ID: stub
-      REGION: stub
-      GLOBAL_S3_BUCKET: stub
-      ENABLE_IMAGE_TRANSFORMATION: "true"
-      IMGPROXY_URL: http://imgproxy:5001
-    volumes:
-      - storage-data:/var/lib/storage
-
-  # ---------------------------------------------------------------------------
-  # imgproxy — image transformations for Storage.
-  # ---------------------------------------------------------------------------
-  imgproxy:
-    image: darthsim/imgproxy:v3.8.0
-    container_name: jarvis-imgproxy
-    restart: unless-stopped
-    environment:
-      IMGPROXY_BIND: ":5001"
-      IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
-      IMGPROXY_USE_ETAG: "true"
-      IMGPROXY_ENABLE_WEBP_DETECTION: "true"
-    volumes:
-      - storage-data:/var/lib/storage:ro
-
-  # ---------------------------------------------------------------------------
   # postgres-meta — schema introspection API used by Studio.
   # ---------------------------------------------------------------------------
   meta:
@@ -504,6 +429,5 @@ services:
 
 volumes:
   db-data:
-  storage-data:
   web-search-db-data:
   file-knowledge-db-data:
