@@ -20,21 +20,39 @@ import { extractText, mediaKind, mimeFor, type MediaKind } from './extract.js'
  * overlap (no embedding storms, no racing writes to the same file's rows).
  */
 
-/** File identity within the corpus: relative path split into folder + name. */
+/** File identity within a corpus: top-level folder + path within it + name. */
 interface FileRef {
+  /** Top-level folder under the Root Folder, e.g. `Sales` — the corpus name. */
+  corpus: string
   /** Basename, e.g. `spec.docx`. */
   filename: string
-  /** Posix-style folder relative to the Root Folder, e.g. `project_a/docs` ('' at root). */
-  subfolder: string
+  /** Posix-style path within the corpus folder, e.g. `docs` ('' at corpus root). */
+  subPath: string
   /** Full relative path for logging. */
   rel: string
 }
 
+/**
+ * Resolve an absolute path under the Root Folder to its corpus identity. The
+ * corpus is the FIRST path segment; the remainder is the in-corpus subPath.
+ * Returns null for paths outside the Root Folder and for ROOT-LEVEL files (a
+ * file directly under the Root Folder has no corpus and is never ingested).
+ */
 function toFileRef(absPath: string): FileRef | null {
   const rel = path.relative(config.filesRoot, absPath).split(path.sep).join('/')
   if (!rel || rel.startsWith('..')) return null
-  const dir = path.posix.dirname(rel)
-  return { filename: path.posix.basename(rel), subfolder: dir === '.' ? '' : dir, rel }
+  const segments = rel.split('/')
+  if (segments.length < 2) return null // root-level file — no corpus
+  const corpus = segments[0] as string
+  const filename = segments[segments.length - 1] as string
+  const subPath = segments.slice(1, -1).join('/')
+  return { corpus, filename, subPath, rel }
+}
+
+/** True if `absPath` is a file sitting directly in the Root Folder (no corpus). */
+function isRootLevelFile(absPath: string): boolean {
+  const rel = path.relative(config.filesRoot, absPath).split(path.sep).join('/')
+  return rel !== '' && !rel.startsWith('..') && !rel.includes('/')
 }
 
 let warnedDisabled = false
@@ -57,7 +75,12 @@ function ingestionEnabled(): boolean {
 export async function ingestPath(absPath: string): Promise<void> {
   if (!ingestionEnabled()) return
   const ref = toFileRef(absPath)
-  if (!ref) return
+  if (!ref) {
+    if (isRootLevelFile(absPath)) {
+      console.log(`[ingest] ${path.basename(absPath)}: skipped (root-level file, no corpus)`)
+    }
+    return
+  }
 
   const text = await extractText(absPath)
   if (text === null) {
@@ -72,14 +95,14 @@ export async function ingestPath(absPath: string): Promise<void> {
   // restarts cheap and avoids spending embedding credits on unchanged content.
   const raw = await readFile(absPath)
   const sha = createHash('sha256').update(raw).digest('hex')
-  if ((await getDocumentSha(ref.filename, ref.subfolder)) === sha) {
+  if ((await getDocumentSha(ref.corpus, ref.subPath, ref.filename)) === sha) {
     return
   }
 
   const trimmed = text.trim()
   if (!trimmed) {
     // File emptied — drop any stale chunks so the corpus reflects reality.
-    await replaceDocumentChunks(ref.filename, ref.subfolder, [])
+    await replaceDocumentChunks(ref.corpus, ref.subPath, ref.filename, [])
     console.log(`[ingest] ${ref.rel}: empty, cleared`)
     return
   }
@@ -94,8 +117,9 @@ export async function ingestPath(absPath: string): Promise<void> {
   const rows: DocumentChunkRow[] = chunks.map((content, index) => ({
     content,
     metadata: {
+      corpus: ref.corpus,
       filename: ref.filename,
-      subfolder: ref.subfolder,
+      subPath: ref.subPath,
       mime,
       kind: 'text',
       sha,
@@ -105,7 +129,7 @@ export async function ingestPath(absPath: string): Promise<void> {
     embedding: embeddings[index] ?? [],
   }))
 
-  await replaceDocumentChunks(ref.filename, ref.subfolder, rows)
+  await replaceDocumentChunks(ref.corpus, ref.subPath, ref.filename, rows)
   console.log(`[ingest] ${ref.rel}: ${rows.length} chunk(s) embedded`)
 }
 
@@ -114,7 +138,7 @@ export async function removePath(absPath: string): Promise<void> {
   if (!config.databaseUrl) return
   const ref = toFileRef(absPath)
   if (!ref) return
-  await deleteDocument(ref.filename, ref.subfolder)
+  await deleteDocument(ref.corpus, ref.subPath, ref.filename)
   console.log(`[ingest] ${ref.rel}: removed from corpus`)
 }
 
@@ -137,12 +161,12 @@ function humanSize(bytes: number): string {
  * vectorised, so semantic search can surface the file as a pointer.
  */
 function buildMediaDescriptor(ref: FileRef, kind: MediaKind, mime: string, size: number): string {
-  const where = ref.subfolder
-    ? `in the knowledge folder "${ref.subfolder}"`
-    : 'in the knowledge root folder'
+  const location = ref.subPath
+    ? `in "${ref.subPath}" within the "${ref.corpus}" knowledge folder`
+    : `in the "${ref.corpus}" knowledge folder`
   const label = `${kind[0]?.toUpperCase() ?? ''}${kind.slice(1)}`
   return (
-    `${label} file "${ref.filename}" (${mime}, ${humanSize(size)}) ${where}. ` +
+    `${label} file "${ref.filename}" (${mime}, ${humanSize(size)}) ${location}. ` +
     `This is a media file catalogued as a metadata-only pointer — its contents are not indexed. ` +
     `Open it in the file explorer to view or play it.`
   )
@@ -162,7 +186,7 @@ async function catalogueMedia(absPath: string, ref: FileRef): Promise<void> {
   const mime = mimeFor(ref.filename)
   const descriptor = buildMediaDescriptor(ref, kind, mime, size)
   const sha = createHash('sha256').update(descriptor).digest('hex')
-  if ((await getDocumentSha(ref.filename, ref.subfolder)) === sha) {
+  if ((await getDocumentSha(ref.corpus, ref.subPath, ref.filename)) === sha) {
     return
   }
 
@@ -170,8 +194,9 @@ async function catalogueMedia(absPath: string, ref: FileRef): Promise<void> {
   const row: DocumentChunkRow = {
     content: descriptor,
     metadata: {
+      corpus: ref.corpus,
       filename: ref.filename,
-      subfolder: ref.subfolder,
+      subPath: ref.subPath,
       mime,
       kind: 'media',
       mediaType: kind,
@@ -180,7 +205,7 @@ async function catalogueMedia(absPath: string, ref: FileRef): Promise<void> {
     },
     embedding: embedding ?? [],
   }
-  await replaceDocumentChunks(ref.filename, ref.subfolder, [row])
+  await replaceDocumentChunks(ref.corpus, ref.subPath, ref.filename, [row])
   console.log(`[ingest] ${ref.rel}: ${kind} catalogued (metadata-only)`)
 }
 

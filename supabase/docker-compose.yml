@@ -284,38 +284,12 @@ services:
         max-file: "1"
 
   # ---------------------------------------------------------------------------
-  # File-Knowledge MCP server — its OWN Postgres + pgvector (the `documents`
-  # corpus: text chunks + media metadata). Fully separate from the central
-  # Jarvis DB. The corpus migration (documents table + HNSW index on the
-  # halfvec cast) is applied automatically on first boot via initdb.
-  # ---------------------------------------------------------------------------
-  file-knowledge-db:
-    image: pgvector/pgvector:pg17
-    container_name: jarvis-file-knowledge-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: fileknowledge
-      POSTGRES_USER: fileknowledge
-      POSTGRES_PASSWORD: ${FILE_KNOWLEDGE_DB_PASSWORD}
-    volumes:
-      - file-knowledge-db-data:/var/lib/postgresql/data
-      - ../mcp-servers/file-knowledge/migrations/0001_documents.sql:/docker-entrypoint-initdb.d/0001_documents.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fileknowledge -d fileknowledge"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    logging:
-      driver: json-file
-      options:
-        max-size: "1m"
-        max-file: "1"
-
-  # ---------------------------------------------------------------------------
-  # File-Knowledge MCP server (§9 / Phase 2) — watches the Root Folder bind-mount
-  # and exposes a `search` tool over Streamable HTTP at /mcp. Host port bound to
-  # LOOPBACK ONLY so it is never reachable from the LAN/public network.
+  # File-Knowledge MCP server (Phase 3) — watches the Root Folder bind-mount
+  # and exposes a single `search` tool over Streamable HTTP at /mcp. Each
+  # top-level folder under the Root Folder is a "corpus"; the Host injects the
+  # caller's authorized corpora out-of-band per request. Storage lives in the
+  # central jarvis-db (`corpora.documents`), reached as the least-privilege
+  # `corpora_worker` role. Host port bound to LOOPBACK ONLY.
   # ---------------------------------------------------------------------------
   mcp-file-knowledge:
     build:
@@ -332,20 +306,21 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
-      file-knowledge-db:
+      db:
         condition: service_healthy
     ports:
       - "127.0.0.1:${FILE_KNOWLEDGE_MCP_PORT_HOST:-3020}:3020"
     environment:
       PORT: "3020"
-      DATABASE_URL: postgres://fileknowledge:${FILE_KNOWLEDGE_DB_PASSWORD}@file-knowledge-db:5432/fileknowledge
+      DATABASE_URL: postgres://corpora_worker:${CORPORA_WORKER_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
       FILES_ROOT: /data/files
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
       EMBEDDING_MODEL_ID: openai/text-embedding-3-large
       EMBEDDING_DIMENSIONS: "3072"
     volumes:
-      # The Root Folder — same host directory browsable in Windows Explorer and
-      # the web file-explorer below; chokidar watches it for ingestion (CP16).
+      # The Root Folder — same host directory browsable in Windows Explorer;
+      # chokidar watches it for ingestion (each top-level folder = one corpus).
       - ../mcp-servers/file-knowledge/files:/data/files
     healthcheck:
       test:
@@ -363,44 +338,5 @@ services:
         max-size: "1m"
         max-file: "1"
 
-  # ---------------------------------------------------------------------------
-  # Web file-explorer for the File-Knowledge Root Folder — the browser-based
-  # counterpart to Windows Explorer (browse/upload/download; browsers play
-  # mp3/mp4 inline). Serves the SAME host directory the MCP server watches.
-  # Bound to LOOPBACK ONLY. Swappable for filebrowser/pgweb; miniserve needs no
-  # auth store, so it works out-of-the-box for local admin use.
-  # ---------------------------------------------------------------------------
-  file-knowledge-files:
-    image: svenstaro/miniserve:0.29.0
-    container_name: jarvis-file-knowledge-files
-    restart: unless-stopped
-    # Hardening: read-only root filesystem (miniserve only ever writes into the
-    # mounted /data volume), no added capabilities, and no privilege escalation.
-    # The service is already bound to loopback only, so it is unreachable off-host.
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    command:
-      - /data
-      - --title
-      - "Jarvis File Knowledge"
-      - --upload-files
-      - /data
-      - --mkdir
-      - --port
-      - "8080"
-    ports:
-      - "127.0.0.1:${FILE_KNOWLEDGE_FILES_PORT_HOST:-8081}:8080"
-    volumes:
-      - ../mcp-servers/file-knowledge/files:/data
-    logging:
-      driver: json-file
-      options:
-        max-size: "1m"
-        max-file: "1"
-
 volumes:
   db-data:
-  file-knowledge-db-data:

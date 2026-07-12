@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 
 import { config, DEFAULT_SEARCH_TOP_K } from './config.js'
+import { currentCorpora } from './context.js'
 import { searchDocuments } from './db.js'
 import { embedTexts } from './embeddings.js'
 
@@ -41,7 +42,7 @@ export function createMcpServer(): McpServer {
         'Semantically search the private local knowledge corpus and return the ' +
         'top-k most relevant items as JSON ({ results: [{ content, metadata, ' +
         'score }] }). Text files return matching chunks; media files return a ' +
-        'metadata-only pointer ({ filename, subfolder, mime, kind: "media" }). ' +
+        'metadata-only pointer ({ corpus, subPath, filename, mime, kind: "media" }). ' +
         'Use for any question that may be answered by internal documents.',
       inputSchema: {
         query: z.string().min(1).describe('The natural-language search query.'),
@@ -56,6 +57,13 @@ export function createMcpServer(): McpServer {
     },
     async ({ query, top_k }) => {
       const topK = top_k ?? DEFAULT_SEARCH_TOP_K
+      // The Host injects the caller's authorized corpora out-of-band (never via
+      // the LLM). No corpora ⇒ the user may search nothing here, so the honest,
+      // fail-closed answer is an empty result set.
+      const corpora = currentCorpora()
+      if (corpora.length === 0) {
+        return jsonResult({ results: [] })
+      }
       // Retrieval needs the embedding endpoint (same model used at ingest) to
       // vectorise the query. Without a key the corpus was never populated, so a
       // well-formed empty result set is the honest answer.
@@ -66,9 +74,9 @@ export function createMcpServer(): McpServer {
       try {
         const [embedding] = await embedTexts([query])
         if (!embedding) return jsonResult({ results: [] })
-        const results = await searchDocuments(embedding, topK)
+        const results = await searchDocuments(corpora, embedding, topK)
         console.log(
-          `[file-knowledge] search ${JSON.stringify(query.slice(0, 60))} -> ${results.length} result(s)`,
+          `[file-knowledge] search ${JSON.stringify(query.slice(0, 60))} in [${corpora.join(', ')}] -> ${results.length} result(s)`,
         )
         return jsonResult({ results })
       } catch (err) {

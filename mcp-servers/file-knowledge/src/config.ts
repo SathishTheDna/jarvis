@@ -23,7 +23,13 @@ function bool(name: string, fallback: boolean): boolean {
 export const config = {
   /** Streamable-HTTP listen port. */
   port: int('PORT', 3020),
-  /** This server's own Postgres + pgvector (the `documents` corpus); empty ⇒ disabled. */
+  /**
+   * Central Jarvis Postgres (`jarvis-db`) reached as the least-privilege
+   * `corpora_worker` role, e.g. `postgres://corpora_worker:…@db:5432/postgres`.
+   * The role's search_path resolves `documents` → `corpora.documents` and the
+   * `vector`/`halfvec` types + operators from the `extensions` schema. Empty ⇒
+   * DB disabled (server still serves /healthz).
+   */
   databaseUrl: process.env.DATABASE_URL ?? '',
   /** Root Folder watched for ingestion (container path of the host bind-mount). */
   filesRoot: str('FILES_ROOT', '/data/files'),
@@ -47,6 +53,12 @@ export const config = {
   watchUsePolling: bool('WATCH_USE_POLLING', true),
   /** Polling interval in ms when WATCH_USE_POLLING is on. */
   watchPollInterval: int('WATCH_POLL_INTERVAL', 1000),
+  /**
+   * Shared secret gating the internal, Host-only endpoints (`GET
+   * /internal/corpora`). The Host sends it as `x-internal-token`; empty ⇒ the
+   * endpoint is disabled (401). Never exposed to the LLM or the browser.
+   */
+  internalApiToken: process.env.INTERNAL_API_TOKEN ?? '',
 } as const
 
 /** Default number of items returned by `search` when the caller omits top_k. */

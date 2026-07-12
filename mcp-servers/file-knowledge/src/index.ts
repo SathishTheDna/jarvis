@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { readdir } from 'node:fs/promises'
 
 import express, { type Request, type Response } from 'express'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 
 import { config } from './config.js'
+import { decodeCorporaHeader, runWithContext } from './context.js'
 import { createMcpServer } from './server.js'
 import { closeDb } from './db.js'
 import { startWatcher } from './watcher.js'
@@ -46,7 +48,11 @@ app.post('/mcp', async (req: Request, res: Response) => {
   }
 
   try {
-    await transport.handleRequest(req, res, req.body)
+    // The Host injects the caller's authorized corpora on every request; bind
+    // them to the async context so the `search` tool handler can read them
+    // (fail-closed when absent). Never trusted from the LLM.
+    const corpora = decodeCorporaHeader(req.headers['x-jarvis-corpora'] as string | undefined)
+    await runWithContext({ corpora }, () => transport!.handleRequest(req, res, req.body))
   } catch (error) {
     // Never leak a raw stack trace to the caller; log server-side only (§12).
     console.error('[file-knowledge] transport error on POST /mcp:', error)
@@ -80,6 +86,39 @@ app.delete('/mcp', handleSessionRequest)
 
 app.get('/healthz', (_req, res) => {
   res.json({ status: 'ok' })
+})
+
+/** Constant-time comparison of the internal token against the configured value. */
+function internalTokenValid(provided: string | undefined): boolean {
+  const expected = config.internalApiToken
+  if (!expected || !provided) return false
+  const a = Buffer.from(provided)
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/**
+ * Host-only discovery endpoint: the immediate subdirectory names of the Root
+ * Folder = the available corpora, which the Host mirrors into its registry
+ * (`public.tools`). READ-ONLY and gated by INTERNAL_API_TOKEN; there is no
+ * write/mutate surface here (KB folders are created out-of-band on the host FS).
+ */
+app.get('/internal/corpora', async (req: Request, res: Response) => {
+  if (!internalTokenValid(req.headers['x-internal-token'] as string | undefined)) {
+    res.status(401).json({ error: 'Unauthorized' })
+    return
+  }
+  try {
+    const entries = await readdir(config.filesRoot, { withFileTypes: true })
+    const corpora = entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort()
+    res.json({ corpora })
+  } catch (error) {
+    console.error('[file-knowledge] /internal/corpora failed:', error)
+    res.status(500).json({ error: 'Internal server error' })
+  }
 })
 
 const server = app.listen(config.port, () => {

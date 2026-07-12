@@ -1285,7 +1285,54 @@
   * **miniserve stays** (not replaced with an authenticated explorer): it needs no auth store and is
     unauthenticated, but the risk is mitigated by loopback-only binding + read-only rootfs + dropped
     capabilities, which is appropriate for single-admin local use. Swapping it for an auth'd explorer is
-    a possible future hardening.
+    left as a future option.
+  * **Hardening scoped to the file-knowledge services** (this checkpoint's subject). The equivalent
+    `init:`/`cap_drop`/`no-new-privileges` treatment could be applied to the web-search services in a
+    later pass; left untouched to respect checkpoint boundaries.
+* **Verification:** `node test/mcp-connection.test.mjs` → **ALL MCP-CONNECTION ASSERTIONS PASSED** (5
+  checks) against the rebuilt, hardened container. `docker stop` measured at **0.55 s** with the SIGTERM
+  handler logging its shutdown (graceful, no SIGKILL wait). The read-only miniserve still serves
+  (`GET :8081 → HTTP 200`) and `GET :3020/healthz → {"status":"ok"}`; all three file-knowledge services
+  came up healthy after the rebuild.
+
+---
+
+### Change: Web Search DB consolidated into the central Jarvis DB
+* **What changed:** To honour the low memory/VRAM constraint, the dedicated `jarvis-web-search-db`
+  Postgres container (and its `web-search-db-data` volume) was **dropped**. The web-search operational
+  state (`fetch_cache` + `search_audit`) now lives in a new dedicated **`websearch` schema inside the
+  central Jarvis DB** (`jarvis-db`), superseding the CP9 per-server DB described above.
+  * **Migration:** relocated `mcp-servers/web-search/migrations/0001_state.sql` →
+    `supabase/migrations/0010_web_search_state.sql`, rewritten to `CREATE SCHEMA websearch` +
+    `websearch.fetch_cache` / `websearch.search_audit`; old file + folder removed.
+  * **Compose:** removed the `web-search-db` service and `web-search-db-data` volume;
+    `mcp-websearch` now `depends_on` the central `db` + `searxng`, and its `DATABASE_URL` points at
+    `postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}`.
+  * **Env:** removed `WEB_SEARCH_DB_PASSWORD` from `supabase/.env(.example)`.
+  * **Server code:** `src/db.ts` now qualifies queries with the `websearch.` schema; `src/config.ts`
+    and `.env.example` comments updated. Docs (supabase/jarvis/jarvis-app descriptions,
+    getting-started, implementation-steps) scrubbed of the "own Postgres container" claim.
+* **Verified:** `docker compose config --quiet` OK; `tsc --noEmit` clean for the web-search server;
+  migration `0010` applied to `jarvis-db`; stack recreated with `--remove-orphans` and the orphaned
+  `jarvis-supabase_web-search-db-data` volume removed.
+
+---
+
+### Change: Nullability hardening on the identity/registry tables
+* **What changed:** A data-validation pass over the authentication (`public.users`, `public.tools`,
+  `public.user_tool_access`) and web-search (`websearch.fetch_cache`, `websearch.search_audit`)
+  tables. Columns that always carry a value were tightened to **NOT NULL**; the headline fix is that
+  `public.users.name` is now a **required** field (was nullable).
+  * **Migration:** `supabase/migrations/0011_users_name_not_null.sql` — redefines
+    `handle_new_user()` to populate `name` at insert (from `user_metadata.name`, falling back to
+    email), backfills any NULLs, then sets `NOT NULL` on `users.name`, `users.role`,
+    `users.mfa_enabled`, `users.created_at`, and `tools.is_active`.
+  * **App:** `createUser` (admin actions) now passes `user_metadata: { name }` so the trigger sets
+    the immutable name at insert; `supabase-types.ts` regenerated to drop the `| null` on those Rows.
+  * **Findings:** `user_tool_access` (composite PK) and both `websearch` tables were already correct;
+    `tools.description` and `search_audit.result_count` remain legitimately nullable (optional).
+* **Verified:** `tsc --noEmit` + eslint clean (0 errors); migration applied to `jarvis-db`; an
+  `information_schema.columns` audit confirms every required column is `is_nullable = NO`.
 
 ---
 
@@ -1356,51 +1403,64 @@
   * All DDL was first dry-run inside rolled-back transactions before writing the migration.
 * **Not committed** (per workflow — the user commits manually). Suggested message:
   `feat(db): corpora schema, hash-partitioned documents, least-privilege corpora_worker`.
-    left as a future option.
-  * **Hardening scoped to the file-knowledge services** (this checkpoint's subject). The equivalent
-    `init:`/`cap_drop`/`no-new-privileges` treatment could be applied to the web-search services in a
-    later pass; left untouched to respect checkpoint boundaries.
-* **Verification:** `node test/mcp-connection.test.mjs` → **ALL MCP-CONNECTION ASSERTIONS PASSED** (5
-  checks) against the rebuilt, hardened container. `docker stop` measured at **0.55 s** with the SIGTERM
-  handler logging its shutdown (graceful, no SIGKILL wait). The read-only miniserve still serves
-  (`GET :8081 → HTTP 200`) and `GET :3020/healthz → {"status":"ok"}`; all three file-knowledge services
-  came up healthy after the rebuild.
 
----
+### Checkpoint 21: MCP server rewrite — corpus-tagged ingest + out-of-band universal search
 
-### Change: Web Search DB consolidated into the central Jarvis DB
-* **What changed:** To honour the low memory/VRAM constraint, the dedicated `jarvis-web-search-db`
-  Postgres container (and its `web-search-db-data` volume) was **dropped**. The web-search operational
-  state (`fetch_cache` + `search_audit`) now lives in a new dedicated **`websearch` schema inside the
-  central Jarvis DB** (`jarvis-db`), superseding the CP9 per-server DB described above.
-  * **Migration:** relocated `mcp-servers/web-search/migrations/0001_state.sql` →
-    `supabase/migrations/0010_web_search_state.sql`, rewritten to `CREATE SCHEMA websearch` +
-    `websearch.fetch_cache` / `websearch.search_audit`; old file + folder removed.
-  * **Compose:** removed the `web-search-db` service and `web-search-db-data` volume;
-    `mcp-websearch` now `depends_on` the central `db` + `searxng`, and its `DATABASE_URL` points at
-    `postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}`.
-  * **Env:** removed `WEB_SEARCH_DB_PASSWORD` from `supabase/.env(.example)`.
-  * **Server code:** `src/db.ts` now qualifies queries with the `websearch.` schema; `src/config.ts`
-    and `.env.example` comments updated. Docs (supabase/jarvis/jarvis-app descriptions,
-    getting-started, implementation-steps) scrubbed of the "own Postgres container" claim.
-* **Verified:** `docker compose config --quiet` OK; `tsc --noEmit` clean for the web-search server;
-  migration `0010` applied to `jarvis-db`; stack recreated with `--remove-orphans` and the orphaned
-  `jarvis-supabase_web-search-db-data` volume removed.
-
----
-
-### Change: Nullability hardening on the identity/registry tables
-* **What changed:** A data-validation pass over the authentication (`public.users`, `public.tools`,
-  `public.user_tool_access`) and web-search (`websearch.fetch_cache`, `websearch.search_audit`)
-  tables. Columns that always carry a value were tightened to **NOT NULL**; the headline fix is that
-  `public.users.name` is now a **required** field (was nullable).
-  * **Migration:** `supabase/migrations/0011_users_name_not_null.sql` — redefines
-    `handle_new_user()` to populate `name` at insert (from `user_metadata.name`, falling back to
-    email), backfills any NULLs, then sets `NOT NULL` on `users.name`, `users.role`,
-    `users.mfa_enabled`, `users.created_at`, and `tools.is_active`.
-  * **App:** `createUser` (admin actions) now passes `user_metadata: { name }` so the trigger sets
-    the immutable name at insert; `supabase-types.ts` regenerated to drop the `| null` on those Rows.
-  * **Findings:** `user_tool_access` (composite PK) and both `websearch` tables were already correct;
-    `tools.description` and `search_audit.result_count` remain legitimately nullable (optional).
-* **Verified:** `tsc --noEmit` + eslint clean (0 errors); migration applied to `jarvis-db`; an
-  `information_schema.columns` audit confirms every required column is `is_nullable = NO`.
+* **What was built:**
+  * **Storage moved to `jarvis-db`.** [config.ts](../mcp-servers/file-knowledge/src/config.ts) now
+    documents `DATABASE_URL` as the central DB reached as `corpora_worker`
+    (`postgres://corpora_worker:…@db:5432/postgres`); the role's `search_path` resolves `documents` →
+    `corpora.documents` and the `vector`/`halfvec` types + operators from `extensions`. Added
+    `internalApiToken` (`INTERNAL_API_TOKEN`).
+  * **Corpus-tagged ingest.** [ingest.ts](../mcp-servers/file-knowledge/src/ingest.ts) `toFileRef` now
+    derives **corpus = first path segment** and `subPath` = the remainder;
+    **root-level files (no corpus) are skipped** with a log line. Row `metadata` carries
+    `{ corpus, subPath, filename, … }`; media descriptors reference the corpus/subPath.
+  * **Corpus-aware DB layer.** [db.ts](../mcp-servers/file-knowledge/src/db.ts):
+    `searchDocuments(corpora, embedding, topK)` filters `WHERE corpus = ANY($2)` and short-circuits to
+    `[]` when the corpora list is empty (fail-closed); `getDocumentSha` / `replaceDocumentChunks` /
+    `deleteDocument` are keyed by `(corpus, subPath, filename)`; `INSERT` now writes the `corpus`
+    column.
+  * **Out-of-band search binding.** New
+    [context.ts](../mcp-servers/file-knowledge/src/context.ts) holds an `AsyncLocalStorage` request
+    context. [index.ts](../mcp-servers/file-knowledge/src/index.ts) decodes the
+    **`x-jarvis-corpora`** header (base64 JSON string array; malformed ⇒ `[]`) and runs each
+    `handleRequest` inside `runWithContext({ corpora })`; the
+    [server.ts](../mcp-servers/file-knowledge/src/server.ts) `search` handler reads
+    `currentCorpora()` and returns `{ results: [] }` when empty. The LLM never sees or controls the
+    corpora set.
+  * **Read-only discovery endpoint.** `GET /internal/corpora` returns `{ corpora: string[] }` (the
+    immediate subdirectory names of `FILES_ROOT`), gated by a **constant-time** `x-internal-token`
+    check (`timingSafeEqual`); empty/absent token ⇒ 401. No POST/PUT/DELETE surface.
+  * **Compose/infra teardown.** [docker-compose.yml](../supabase/docker-compose.yml): the dedicated
+    `file-knowledge-db` service + `file-knowledge-db-data` volume and the `file-knowledge-files`
+    (miniserve) explorer were **removed**; `mcp-file-knowledge` now `depends_on: db (healthy)`, points
+    `DATABASE_URL` at `db` as `corpora_worker`, and gains `INTERNAL_API_TOKEN`. The obsolete
+    `mcp-servers/file-knowledge/migrations/0001_documents.sql` was deleted (schema now owned by CP20).
+    Env: dropped `FILE_KNOWLEDGE_DB_PASSWORD` + `FILE_KNOWLEDGE_FILES_PORT_HOST`, added
+    `INTERNAL_API_TOKEN` (real secret in `.env`, placeholder in `.env.example`).
+* **Issues faced:**
+  * `let transport` is not flow-narrowed inside the `runWithContext` closure, so the call uses
+    `transport!.handleRequest(...)` after the earlier `if (!transport) return` guard.
+  * Embeddings still go **direct to OpenRouter** for now (the Host embed-proxy + egress lockdown are
+    CP24) — `OPENROUTER_API_KEY` remains on the container this checkpoint.
+* **Deviations / accepted risks:**
+  * The web file-explorer (miniserve) is gone: KB folders are now created out-of-band on the host FS
+    (`mkdir files/<Name>`), per the locked architecture (terminal-only KB creation, no file APIs).
+  * A missing/garbled `x-jarvis-corpora` header yields **zero** results rather than an error — the Host
+    always injects it; failing closed is safer than surfacing a fault to the LLM.
+* **Verification (all passed):**
+  * `tsc --noEmit` clean; `docker compose config --quiet` OK; container rebuilt and came up
+    **healthy**; `docker compose … --remove-orphans` removed the old `jarvis-file-knowledge-db` +
+    `jarvis-file-knowledge-files` containers, and `jarvis-supabase_file-knowledge-db-data` was deleted.
+  * **Ingest scoping:** creating `files/Sales/welcome.md` logged `1 chunk(s) embedded` and a root-level
+    `files/loose.md` logged `skipped (root-level file, no corpus)`; `SELECT corpus, count(*) …` showed
+    `Sales | 1` and no `loose.md`.
+  * **Discovery endpoint:** `GET /internal/corpora` with the token → `{"corpora":["Sales"]}`; without
+    the token → **401**.
+  * **Out-of-band search (throwaway MCP client, since deleted):** `x-jarvis-corpora=[Sales]` → 1 hit,
+    all `metadata.corpus === "Sales"`; `[Nope]` → 0 hits; **no header → 0 hits** (fail-closed).
+  * **Cleanup:** test files + throwaway probe removed; the watcher's `unlink` handler cleared the rows,
+    leaving `corpora.documents` empty (`remaining=0`).
+* **Not committed** (per workflow — the user commits manually). Suggested message:
+  `feat(file-knowledge): corpus-tagged ingest + out-of-band search on jarvis-db; drop dedicated DB + miniserve`.
