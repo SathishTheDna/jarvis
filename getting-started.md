@@ -296,8 +296,10 @@ dashboard at **`/admin`** with two menus:
 - **Users** (`/admin/users`) — the roster of every account. Per user you can:
   - **Promote/Demote** their role (you cannot demote yourself — a self-lockout guard).
   - **Remove** them: their account is permanently deleted.
-  - **Create** a new person (button at the top): enter an email and Jarvis creates the account with
-    a **one-time temporary password** shown to you once. Share it over a secure channel; on first
+  - **Create** a new person (button at the top): enter a **name** and an email and Jarvis creates the
+    account with a **one-time temporary password** shown to you once. The name is set now and **cannot
+    be changed later** — it is shown in the header/roster instead of the raw email and is how Jarvis
+    addresses the user. Share the password over a secure channel; on first
     sign-in the user is forced to set their own password (`/update-password`) and then through
     **mandatory TOTP enrollment** before reaching chat. New users start with the **default-access**
     tools (currently **Web Search**, enabled for everyone); all other tools are opt-in.

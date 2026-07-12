@@ -19,13 +19,17 @@ export default async function AppLayout({
 }) {
   const { supabase, claims } = await requireAal2()
 
-  // Admin link is shown only to admins (own-row read under RLS at aal2).
+  // Admin link + display name are read from the user's own row (RLS allows the
+  // own-row read at aal2). Fall back to the email when no name is set.
   const userId = typeof claims.sub === 'string' ? claims.sub : ''
   let isAdmin = false
+  let name: string | null = null
   if (userId) {
-    const { data } = await supabase.from('users').select('role').eq('id', userId).single()
+    const { data } = await supabase.from('users').select('role, name').eq('id', userId).single()
     isAdmin = data?.role === 'admin'
+    name = data?.name ?? null
   }
+  const displayName = name ?? (typeof claims.email === 'string' ? claims.email : null)
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
@@ -42,7 +46,7 @@ export default async function AppLayout({
         </nav>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted-foreground">
-            {typeof claims.email === 'string' ? claims.email : null}
+            {displayName}
           </span>
           <form action={signOut}>
             <Button type="submit" variant="outline" size="sm">

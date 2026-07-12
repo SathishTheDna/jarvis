@@ -75,6 +75,7 @@ export type Database = {
           email: string
           id: string
           mfa_enabled: boolean | null
+          name: string | null
           requires_password_change: boolean
           role: string | null
         }
@@ -83,6 +84,7 @@ export type Database = {
           email: string
           id: string
           mfa_enabled?: boolean | null
+          name?: string | null
           requires_password_change?: boolean
           role?: string | null
         }
@@ -91,6 +93,7 @@ export type Database = {
           email?: string
           id?: string
           mfa_enabled?: boolean | null
+          name?: string | null
           requires_password_change?: boolean
           role?: string | null
         }

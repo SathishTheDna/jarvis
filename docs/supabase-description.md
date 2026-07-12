@@ -85,12 +85,17 @@ Mirror of `auth.users` with Jarvis role + MFA flag.
 CREATE TABLE public.users (
   id uuid REFERENCES auth.users ON DELETE CASCADE NOT NULL PRIMARY KEY,
   email text UNIQUE NOT NULL,
+  name text,                                              -- display name, set once at creation, immutable (0008)
   role text DEFAULT 'user' CHECK (role IN ('admin', 'user')),
   mfa_enabled boolean DEFAULT true,
   requires_password_change boolean NOT NULL DEFAULT true, -- forces /update-password on first sign-in
   created_at timestamptz DEFAULT now()
 );
 ```
+The **display name** (`0008_users_name.sql`) is entered by the admin when creating a user and is
+**immutable** thereafter: a `BEFORE UPDATE OF name` trigger (`enforce_name_immutable()`) rejects any
+change once a non-null name is set. It is shown in the chat/admin header and roster (falling back to
+the email when null) and is injected into the chat system prompt so Jarvis addresses the user by name.
 
 ### 3.2 `public.tools` — the MCP registry
 Every MCP server (including **web-search**) auto-registers here. `description` doubles as the LLM-

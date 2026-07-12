@@ -23,7 +23,7 @@ export default async function AdminUserDetailPage({
 
   const admin = createAdminClient()
   const [{ data: user }, { data: tools }, { data: access }] = await Promise.all([
-    admin.from('users').select('id, email, role').eq('id', id).single(),
+    admin.from('users').select('id, email, name, role').eq('id', id).single(),
     admin.from('tools').select('id, name, description, is_active').order('name'),
     admin.from('user_tool_access').select('tool_id').eq('user_id', id),
   ])
@@ -49,9 +49,10 @@ export default async function AdminUserDetailPage({
           <ArrowLeft className="size-4" />
           Back to users
         </Link>
-        <h1 className="mt-3 text-xl font-semibold">{user.email}</h1>
+        <h1 className="mt-3 text-xl font-semibold">{user.name ?? user.email}</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Role: <span className="font-medium">{user.role ?? 'user'}</span>. Grant
+          {user.name ? <>{user.email} · </> : null}Role:{' '}
+          <span className="font-medium">{user.role ?? 'user'}</span>. Grant
           or revoke access to individual MCP servers below.
           {user.role === 'admin' ? ' Admins are auto-granted all active tools.' : ''}
         </p>

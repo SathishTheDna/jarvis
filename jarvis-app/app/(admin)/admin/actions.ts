@@ -121,6 +121,13 @@ export async function createUser(
     return { ok: false, message: 'Enter a valid email address.' }
   }
 
+  // Display name is set once here and is immutable thereafter (no edit UI; also
+  // enforced by the users_name_immutable DB trigger).
+  const name = String(formData.get('name') ?? '').trim()
+  if (!name || name.length > 60) {
+    return { ok: false, message: 'Enter a name (1–60 characters).' }
+  }
+
   const tempPassword = generateTempPassword()
   const admin = createAdminClient()
   const { data, error } = await admin.auth.admin.createUser({
@@ -142,10 +149,11 @@ export async function createUser(
   }
 
   // The handle_new_user trigger mirrors the account into public.users; force the
-  // durable flag on (the JWT app_metadata above drives the pre-MFA guard).
+  // durable flag on (the JWT app_metadata above drives the pre-MFA guard) and set
+  // the immutable display name (initial null→value assignment, allowed by trigger).
   await admin
     .from('users')
-    .update({ requires_password_change: true })
+    .update({ requires_password_change: true, name })
     .eq('id', data.user.id)
 
   revalidatePath('/admin/users')

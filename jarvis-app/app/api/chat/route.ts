@@ -152,6 +152,18 @@ export async function POST(req: Request) {
 
   const userId = typeof auth.claims.sub === 'string' ? auth.claims.sub : ''
 
+  // Resolve the user's display name (own-row read under RLS at aal2) so Jarvis can
+  // address them naturally. Best-effort: a missing name simply omits the guidance.
+  let userName: string | null = null
+  if (userId) {
+    const { data: profile } = await auth.supabase
+      .from('users')
+      .select('name')
+      .eq('id', userId)
+      .single()
+    userName = profile?.name ?? null
+  }
+
   // Discover the user's authorized MCP tools (registry → RBAC → connect). Fail
   // closed WITHOUT denial of service: a registry/RBAC failure degrades to zero
   // tools rather than blocking the chat entirely.
@@ -166,15 +178,19 @@ export async function POST(req: Request) {
     const guarded = await applyContextGuardrail(await convertToModelMessages(messages))
     const hasTools = Object.keys(toolBundle.tools).length > 0
 
+    // Personalize: tell the model the user's name so it can address them naturally.
+    const userContext = userName ? ` The user's name is ${userName}; address them by their name when it feels natural.` : ''
+    const systemPrompt =
+      (hasTools ? `${BASE_SYSTEM_PROMPT} ${WEB_SEARCH_GUIDANCE}` : `${BASE_SYSTEM_PROMPT} ${NO_TOOLS_GUIDANCE}`) +
+      userContext
+
     // Close the transport(s) exactly once, whichever way the stream ends:
     // normal finish, error, or client abort (browser tab closed mid-stream).
     // `toolBundle.close()` is idempotent so overlapping callbacks are safe and
     // no MCP connection is leaked (§5.2, checklist #5).
     const baseOptions = {
       model: chatModel(),
-      system: hasTools
-        ? `${BASE_SYSTEM_PROMPT} ${WEB_SEARCH_GUIDANCE}`
-        : `${BASE_SYSTEM_PROMPT} ${NO_TOOLS_GUIDANCE}`,
+      system: systemPrompt,
       messages: guarded,
       maxOutputTokens: chatModelMaxOutputTokens(),
       // Smooth the token stream (text AND reasoning) into a steady word-by-word

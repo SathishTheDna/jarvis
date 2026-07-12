@@ -13,6 +13,7 @@ import { TempPasswordDialog } from '../temp-password-dialog'
 export type RosterUser = {
   id: string
   email: string
+  name: string | null
   role: 'admin' | 'user'
   createdAt: string | null
   toolCount: number
@@ -80,9 +81,17 @@ function CreateUserPanel({ onClose }: { onClose: () => void }) {
       <p className="mt-1 text-xs text-muted-foreground">
         A temporary password is generated for you to share securely. The user must
         set their own password and enroll TOTP MFA. New users start with no tool
-        access.
+        access. The name is set now and cannot be changed later.
       </p>
-      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+      <div className="mt-3 flex flex-col gap-2">
+        <input
+          type="text"
+          name="name"
+          required
+          maxLength={60}
+          placeholder="Name (e.g. Ada Lovelace)"
+          className={inputClass}
+        />
         <input
           type="email"
           name="email"
@@ -90,12 +99,12 @@ function CreateUserPanel({ onClose }: { onClose: () => void }) {
           placeholder="person@example.com"
           className={inputClass}
         />
-        <div className="flex shrink-0 gap-2">
-          <Button type="submit" size="sm" disabled={pending}>
+        <div className="flex gap-2">
+          <Button type="submit" size="sm" disabled={pending} className="flex-1">
             {pending ? <Loader2 className="size-4 animate-spin" /> : null}
             Create user
           </Button>
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+          <Button type="button" size="sm" variant="outline" onClick={onClose} className="flex-1">
             Cancel
           </Button>
         </div>
@@ -129,15 +138,15 @@ function RosterRow({ user, callerId }: { user: RosterUser; callerId: string }) {
     <li className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-foreground/[0.03]">
       <Link href={`/admin/users/${user.id}`} className="flex min-w-0 flex-1 items-center gap-3">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-sm font-medium uppercase">
-          {user.email.charAt(0)}
+          {(user.name ?? user.email).charAt(0)}
         </span>
         <span className="min-w-0">
           <span className="flex items-center gap-2">
-            <span className="truncate font-medium">{user.email}</span>
+            <span className="truncate font-medium">{user.name ?? user.email}</span>
             <RoleBadge role={user.role} />
           </span>
-          <span className="block text-xs text-muted-foreground">
-            {user.toolCount} {user.toolCount === 1 ? 'tool' : 'tools'} granted
+          <span className="block truncate text-xs text-muted-foreground">
+            {user.email} · {user.toolCount} {user.toolCount === 1 ? 'tool' : 'tools'} granted
           </span>
         </span>
       </Link>

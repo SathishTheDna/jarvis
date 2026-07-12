@@ -985,3 +985,27 @@
   `default_access` column). **Verified:** flag shows `Web Search | default_access=t`; a throwaway
   non-admin (`carol@jarvis.local`) created via the admin API was auto-granted exactly `Web Search`
   through the trigger; existing `admin@jarvis.local` already had it. `tsc` + `eslint` clean.
+* **Follow-up feature — per-user display name (`0008_users_name.sql`):** users now carry an immutable
+  display **name**, set once by the admin at creation and shown in the app instead of the raw email.
+  Migration 0008 adds a nullable `public.users.name text` (existing / raw-API rows have none → the app
+  falls back to the email), enforces immutability with a `BEFORE UPDATE OF name` trigger
+  (`enforce_name_immutable()` raises if a non-null name changes; the initial null→value assignment and
+  any update that doesn't touch `name` pass through), and seeds the bootstrap `admin@jarvis.local` name
+  to `Admin`. `createUser` ([actions.ts](../jarvis-app/app/(admin)/admin/actions.ts)) now reads a
+  required `name` (1–60 chars) from the form and writes it alongside the forced-change flag in the
+  post-create `update` (null→value, allowed by the trigger); the **Create user** panel
+  ([users-roster.tsx](<../jarvis-app/app/(admin)/admin/users/users-roster.tsx>)) gained a required Name
+  field (copy: *"The name is set now and cannot be changed later."*). The name is surfaced everywhere:
+  the chat header ([`(app)/layout.tsx`](<../jarvis-app/app/(app)/layout.tsx>)) and admin header
+  ([`(admin)/layout.tsx`](<../jarvis-app/app/(admin)/layout.tsx>)) render `name ?? email`; the roster
+  shows the name as the primary label with the email as a subtitle; the per-user detail page heading
+  shows the name. Jarvis addresses the user by name: `/api/chat`
+  ([route.ts](../jarvis-app/app/api/chat/route.ts)) resolves the user's `name` (own-row RLS read at
+  aal2) and appends *"The user's name is {name}; address them by their name when it feels natural."* to
+  the system prompt (omitted when null). **Immutability** is enforced purely at the DB (no name-edit UI
+  exists anywhere). Regenerated `supabase-types.ts` (new nullable `name` column). **Verified
+  end-to-end** in the browser: after seeding, the chat header showed **Admin** (not the email) and
+  Jarvis greeted *"Hello, Admin!"*; created **Ada Lovelace** (`ada@jarvis.local`) via the panel → name
+  shown in the roster + temp password issued + Web Search auto-granted; the DB immutability trigger
+  **rejected** a direct `UPDATE ... SET name='Hacker'` (`ERROR: public.users.name is immutable once
+  set`). Test user removed afterward (clean single-admin state restored). `tsc` + `eslint` clean.

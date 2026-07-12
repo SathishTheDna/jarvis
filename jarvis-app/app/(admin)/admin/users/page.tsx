@@ -13,7 +13,7 @@ export default async function AdminUsersPage() {
 
   const admin = createAdminClient()
   const [{ data: users }, { data: access }] = await Promise.all([
-    admin.from('users').select('id, email, role, created_at').order('created_at', { ascending: true }),
+    admin.from('users').select('id, email, name, role, created_at').order('created_at', { ascending: true }),
     admin.from('user_tool_access').select('user_id'),
   ])
 
@@ -25,6 +25,7 @@ export default async function AdminUsersPage() {
   const roster: RosterUser[] = (users ?? []).map((u) => ({
     id: u.id,
     email: u.email,
+    name: u.name,
     role: u.role === 'admin' ? 'admin' : 'user',
     createdAt: u.created_at,
     toolCount: toolCounts.get(u.id) ?? 0,

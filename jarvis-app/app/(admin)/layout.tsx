@@ -21,7 +21,9 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode
 }) {
-  const { claims } = await requireAdmin()
+  const { supabase, claims, userId } = await requireAdmin()
+  const { data: profile } = await supabase.from('users').select('name').eq('id', userId).single()
+  const displayName = profile?.name ?? (typeof claims.email === 'string' ? claims.email : null)
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
@@ -42,7 +44,7 @@ export default async function AdminLayout({
         </nav>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted-foreground">
-            {typeof claims.email === 'string' ? claims.email : null}
+            {displayName}
           </span>
           <form action={signOut}>
             <Button type="submit" variant="outline" size="sm">
