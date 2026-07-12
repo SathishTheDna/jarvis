@@ -29,8 +29,8 @@ The backend is a unified, self-hosted **Supabase** instance running in **Docker 
 
 *   **Identity (GoTrue):** Handles local authentication and mandatory **Multi-Factor Authentication (MFA/TOTP)**. Credentials never leave the local environment [16, 270, 306, Conversation History].
 *   **Database (PostgreSQL 17+):** The relational engine for metadata and application state.
-*   **Vector Engine (pgvector):** Provides integrated semantic search using **HNSW (Hierarchical Navigable Small World)** indexes. Document vectors are **not** stored centrally — each MCP server runs its own dedicated pgvector container (see §4.4). Each pgvector node supports up to ~50 million vectors with sub-10ms query latency before requiring horizontal sharding [18, 343, 348, Conversation History].
-*   **File Access (Windows Explorer + Web UI):** Each file/knowledge MCP server maps its **Root Folder** to a host **bind-mount** named `files/`, so the corpus is browsable natively in **Windows Explorer** and any local tool. Each server also bundles a lightweight **web file-explorer** (upload, manage, and mp3/mp4 playback in the browser) exposed on its own port. **Supabase Studio** remains the central admin GUI for identity/registry/RBAC — it is not the corpus browser [Conversation History].
+*   **Vector Engine (pgvector):** Provides integrated semantic search using **HNSW (Hierarchical Navigable Small World)** indexes. All document vectors live **centrally** in the Jarvis database in a dedicated `corpora` schema (`corpora.documents`), **HASH-partitioned on `corpus`** (16 partitions) and reached by the file-knowledge server as the least-privilege `corpora_worker` role. The 3072-dim vectors are indexed via a `halfvec(3072)` cast (pgvector indexes the plain `vector` type only up to 2000 dims) [Conversation History].
+*   **File Access (Windows Explorer):** The file-knowledge MCP server maps its **Root Folder** to a host **bind-mount** named `files/`, so every corpus is browsable natively in **Windows Explorer** and any local tool. Each **top-level subfolder is one corpus** (knowledge base); knowledge bases are created **terminal-only** (`mkdir files/<Name>`) — there is deliberately no upload, file-write, or mkdir API. **Supabase Studio** remains the central admin GUI for identity/registry/RBAC — it is not the corpus browser [Conversation History].
 *   **Private Web Search (SearXNG):** A self-hosted, zero-cost metasearch engine runs as an internal Docker service (`format=json`). It is **not** exposed publicly and is consumed only by the Web Search MCP server (§9), keeping all web egress under local control.
 
 ---
@@ -50,13 +50,17 @@ CREATE TABLE public.users (
 ```
 
 ### 4.2. Table: `public.tools` (The MCP Registry)
-Tracks active MCP servers and their physical root directories [Conversation History].
+Tracks active MCP servers and their physical root directories [Conversation History]. Each **corpus**
+(KB folder) is registered as its own row via a nullable `corpus` column (a partial unique index keeps
+corpus rows distinct); all corpus rows share the single file-knowledge endpoint, and the Host scopes
+results per user out-of-band (§6).
 ```sql
 CREATE TABLE public.tools (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  name text NOT NULL, -- e.g., "Engineering Docs"
-  endpoint_url text NOT NULL, -- Internal Docker URL (e.g., http://mcp-eng:3001)
+  name text NOT NULL, -- e.g., "Sales"
+  endpoint_url text NOT NULL, -- Internal Docker URL (e.g., http://mcp-file-knowledge:3020/mcp)
   root_folder_path text NOT NULL, -- Path on the host system
+  corpus text, -- top-level folder name for folder-as-corpus rows (NULL for other tools)
   is_active boolean DEFAULT true,
   description text
 );
@@ -72,39 +76,49 @@ CREATE TABLE public.user_tool_access (
 );
 ```
 
-### 4.4. Table: `documents` (Per-Server Vector Store)
-Stores text chunks for one MCP data source. **This table does NOT live in the central Jarvis
-database.** Each MCP server owns its own dedicated Postgres/pgvector container, and this table lives
-inside that server's database. Because one server = one bucket, no `tool_id` column is needed (the
-whole database *is* the bucket). The Host never queries this table directly — it retrieves only
-through the server's `search` MCP tool.
+### 4.4. Table: `corpora.documents` (Central, Partitioned Vector Store)
+Stores text chunks for **every** knowledge base. Unlike the earlier per-server design, this table lives
+in the **central Jarvis database** in a dedicated `corpora` schema, **HASH-partitioned on `corpus`**
+(16 partitions, PK `(corpus, id)`). One row's `corpus` = the top-level folder name it came from. The
+file-knowledge server reaches it only as the least-privilege `corpora_worker` role; the Host never
+queries it directly — it retrieves only through the server's `search` MCP tool, which is scoped to the
+caller's granted corpora out-of-band (§6).
 ```sql
--- Lives in each MCP server's OWN Postgres/pgvector container, not the central DB.
-CREATE TABLE documents (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  content text NOT NULL,
-  metadata jsonb, -- { "filename": "spec.pdf", "subfolder": "project_a/docs", "mime": ..., "kind": "text" | "media" }
-  embedding vector(3072) -- text-embedding-3-large (via OpenRouter); media rows embed a metadata descriptor
-);
+-- Lives in the central Jarvis DB, schema `corpora`; HASH-partitioned on `corpus`.
+CREATE TABLE corpora.documents (
+  corpus    text  NOT NULL,                 -- = top-level folder name (the KB)
+  id        uuid  NOT NULL DEFAULT gen_random_uuid(),
+  content   text  NOT NULL,
+  metadata  jsonb,  -- { "corpus", "subPath", "filename", "mime", "kind": "text" | "media", ... }
+  embedding extensions.vector(3072),        -- via the Host embed proxy (see §5.2)
+  PRIMARY KEY (corpus, id)
+) PARTITION BY HASH (corpus);
 
--- HNSW Index for high-speed retrieval
-CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);
+-- HNSW index on the halfvec cast (pgvector indexes plain `vector` only up to 2000 dims).
+CREATE INDEX ON corpora.documents USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops);
 ```
 
 ---
 
 ## 5. Data Ingestion & Sovereignty Logic
 
-### 5.1. The "One Server = One Folder" Pattern
-Each MCP server monitors exactly one **Root Folder** recursively. This simplifies permissioning by grouping data into "Project Buckets" [Conversation History].
-*   **Watcher Callbacks:** Servers use local filesystem watchers (e.g., `chokidar`) to trigger ingestion immediately when a file is created, updated, or deleted [52, Conversation History].
-*   **Direct Sync:** Adding a file to the Root Folder — via **Windows Explorer** (it is a host bind-mount) or the server's bundled **web file-explorer** — automatically triggers the ingestion loop.
+### 5.1. The "One Folder = One Corpus" Pattern
+A **single** file-knowledge MCP server monitors one **Root Folder** and treats **each top-level
+subfolder as one independent corpus** (a "Project Bucket"). Root-level files are ignored. This groups
+data into per-KB buckets that RBAC can grant individually [Conversation History].
+*   **Watcher Callbacks:** The server uses a local filesystem watcher (`chokidar`, polling on Docker
+    Desktop bind-mounts) to trigger ingestion immediately when a file is created, updated, or deleted [52, Conversation History].
+*   **Direct Sync:** Adding a file to a corpus folder — via **Windows Explorer** (it is a host
+    bind-mount) — automatically triggers the ingestion loop. Creating a new KB is `mkdir files/<Name>`.
 
 ### 5.2. Ingestion Workflow
-1.  **Detection:** Local watcher detects a change in `/data/project_alpha/specs.md`.
-2.  **Processing:** The server reads the file and performs semantic chunking (512 tokens).
-3.  **Vectorization:** Embeddings are generated via the Vercel AI SDK (OpenAI `text-embedding-3-large`, 3072 dims, routed through OpenRouter).
-4.  **Upsert:** The chunks are stored in the MCP server's own `documents` table (in that server's dedicated pgvector container) [Conversation History].
+1.  **Detection:** The watcher detects a change under `files/Sales/specs.md` → corpus `Sales`.
+2.  **Processing:** The server reads the file and performs semantic chunking (512 tokens / 50 overlap).
+3.  **Vectorization:** The server holds **no** provider key; it POSTs chunks to the **Host embed proxy**
+    (`POST /api/internal/embed`, token-gated), which alone holds `OPENROUTER_API_KEY` and returns
+    `text-embedding-3-large` vectors (3072 dims). The MCP container has zero external egress.
+4.  **Upsert:** The chunks are stored in `corpora.documents` with `corpus = 'Sales'` (delete+insert in
+    one transaction), reached as the `corpora_worker` role [Conversation History].
 
 ### 5.3. Media Files (Metadata-Only Cataloguing)
 Non-text media (image, audio, video) is **never decoded, interpreted, or embedded from its bytes**.
@@ -112,8 +126,8 @@ Instead the server writes a single **metadata-only** record per media file — f
 MIME type, size — and embeds a short **text descriptor** of that metadata so the file is findable by
 semantic search. When a query matches, Jarvis surfaces a **pointer** (e.g. *"There is a relevant
 audio file `briefing.mp3` in the knowledge folder — open it in the file explorer"*) instead of
-fabricating contents. Everything placed under the Root Folder is authorized **corporate knowledge**;
-tool-level RBAC (§6) alone governs who may search it.
+fabricating contents. Everything placed inside a corpus folder is authorized **knowledge** for that
+corpus; per-corpus tool-level RBAC (§6) governs who may search it.
 
 ---
 

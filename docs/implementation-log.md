@@ -1550,3 +1550,121 @@
     `corpora.documents` = 0, corpus rows = 0, `files/` back to `.gitkeep`.
 * **Not committed** (per workflow — the user commits manually). Suggested message:
   `feat(host): single search tool with out-of-band corpora binding from user_tool_access`.
+
+### Checkpoint 24: Egress lockdown — Host embed proxy + no-key MCP container
+
+* **What was built:**
+  * **`jarvis-app/app/api/internal/embed/route.ts`** (NEW): `POST { texts: string[] } -> { embeddings:
+    number[][] }`. `runtime='nodejs'`, `dynamic='force-dynamic'`, all responses `Cache-Control: no-store`.
+    Gated by a constant-time (`timingSafeEqual`) check of `x-internal-token` against `INTERNAL_API_TOKEN`
+    (wrong/absent -> 401). Validates the body (array of 1..256 non-empty strings, each <=200k chars),
+    calls the fixed OpenRouter `/embeddings` URL (no user input in the URL -> no SSRF) with the Host's
+    `OPENROUTER_API_KEY`, model/dimensions from `embeddingConfig()`, sorts by `index`, and validates every
+    vector is exactly 3072 dims before returning. Provider/transport errors -> generic 502/503 (no leakage).
+  * **`jarvis-app/proxy.ts`**: early bypass `if (pathname.startsWith('/api/internal/')) return NextResponse
+    .next()` — machine-to-machine internal endpoints authenticate with `INTERNAL_API_TOKEN` and carry no
+    user session, so they must skip the session guard (otherwise the token call is redirected to `/login`).
+  * **Server `src/embeddings.ts`**: rewritten to POST chunks to `{HOST_EMBED_URL}/api/internal/embed` with
+    the `x-internal-token` header (was a direct OpenRouter call). Still batches by `EMBEDDING_BATCH_SIZE`,
+    one vector per input, dimension-validated. **The container no longer holds any provider key.**
+  * **Server `src/config.ts`**: dropped `openrouterApiKey`, `openrouterBaseUrl`, `embeddingModelId`; added
+    `hostEmbedUrl` (`HOST_EMBED_URL`). `src/ingest.ts` + `src/server.ts` gate ingestion/retrieval on
+    `hostEmbedUrl && internalApiToken` (was `openrouterApiKey`).
+  * **`supabase/docker-compose.yml`**: `mcp-file-knowledge` env now `HOST_EMBED_URL` (default
+    `http://host.docker.internal:3000`) + `extra_hosts: host.docker.internal:host-gateway`; removed
+    `OPENROUTER_API_KEY` and `EMBEDDING_MODEL_ID`. Added an `internal: true` `fk-internal` network
+    **as the documented production egress-lockdown posture** (see Deviations). Env docs updated
+    (`supabase/.env.example` + `mcp-servers/file-knowledge/.env.example`).
+* **Issues faced:**
+  * The MCP `search`/reconcile calls from a **host-based dev Host** need the container's published loopback
+    port, and the container needs to reach the Host at `host.docker.internal` — but on **Docker Desktop an
+    `internal: true` network severs BOTH** (published ports drop to `3020/tcp`, `host.docker.internal` ->
+    `ENETUNREACH`). Verified: under `internal: true`, `fetch('https://openrouter.ai')` -> **BLOCKED
+    (EAI_AGAIN)** (egress truly cut) but the dev Host<->MCP path is also cut.
+  * Tried a bridge with `com.docker.network.bridge.enable_ip_masquerade: "false"` to keep connectivity while
+    dropping NAT: on Docker Desktop this did **not** block egress (`openrouter.ai` REACHABLE) and also broke
+    intra-network `db` routing. Abandoned.
+  * The Host `proxy.ts` route guard initially redirected the token call to `/login` (200 HTML) — fixed with
+    the `/api/internal/` bypass above.
+* **Deviations:** On Docker Desktop, network-level zero-egress (`internal: true`) is **mutually exclusive**
+  with the host-based dev Host (it needs the published port + `host.docker.internal`). So the **committed
+  dev topology keeps the container on the default network**, and the enforced, always-on control is the
+  **application layer**: the container holds **no OpenRouter key and has no code path to any external
+  provider** — every embedding flows through the token-gated Host proxy, so corpus text cannot be
+  exfiltrated to OpenRouter from the container regardless of network reachability. The `fk-internal`
+  `internal: true` network is committed + documented as the **production** posture (containerize the Host on
+  it, reach services by name, drop the published `ports:`) where zero network egress AND connectivity both
+  hold. This corrects the plan's assumption that `host.docker.internal` is reachable from an internal
+  network in dev.
+* **Verification (live, throwaway `test/cp24-search-check.mjs`, since deleted):**
+  * `tsc --noEmit` (server + Host) clean; `eslint` (app/lib/proxy.ts) clean; `docker compose config` OK.
+  * `docker exec jarvis-mcp-file-knowledge printenv | Select-String OPENROUTER` -> **none**.
+  * Embed route: **wrong token -> 401**; **correct token -> 200**, `{ embeddings }` = 2 vectors x 3072 dims.
+  * Dropped `files/CP24Test/quantum.md` -> logs `[ingest] CP24Test/quantum.md: 1 chunk(s) embedded`
+    (embedded via the Host, container has no key); `corpora.documents` row present with a non-null 3072-dim
+    embedding. Corpora-scoped `search('zorptonium core calibration')` (header `x-jarvis-corpora =
+    base64(["CP24Test"])`) -> **1 hit, score 0.5745, `metadata.corpus === "CP24Test"`** (query embedding
+    also routed through the Host).
+  * Under `internal: true` (temporary): `fetch('https://openrouter.ai')` -> **BLOCKED (EAI_AGAIN)**.
+  * Cleanup: throwaway script + `files/CP24Test/` removed; `DELETE FROM corpora.documents WHERE
+    corpus='CP24Test'`; `corpora.documents` = 0 rows; `files/` back to `.gitkeep` only.
+* **Not committed** (per workflow — the user commits manually). Suggested message:
+  `feat(file-knowledge): route embeddings through host proxy; lock MCP container egress`.
+
+### Checkpoint 25: Hardening, security review, connection test & docs — Phase 3 COMPLETE
+
+* **What was built:**
+  * **`mcp-servers/file-knowledge/test/mcp-connection.test.mjs`** rewritten for the folder-as-corpus
+    contract: (1) handshake exposes **exactly one** `search` tool; (2) result shape carries
+    `content/metadata.corpus/metadata.kind/score`; (3) `top_k` bound; (4) empty query rejected;
+    (5) **missing `x-jarvis-corpora` header -> empty** (fail-closed); (6) **unknown corpus -> empty**;
+    (7) `GET /internal/corpora` -> **401 without the token**, **200 `{ corpora }` with it** (token from
+    `INTERNAL_API_TOKEN`); (8) **no write endpoints** — `POST/PUT/DELETE/PATCH /internal/corpora` -> 404;
+    (9) positive scoping — when a corpus has ingested rows, every hit is within the granted set (skipped
+    when empty); (10) offline endpoint raises a catchable error. Helpers `encodeCorpora` (base64 JSON, Host-
+    identical) + `connect(corpora)` bind the header via `requestInit.headers`. Still wired to `pnpm test`.
+  * **Docs rewritten for Phase 3:**
+    * `docs/creating-file-knowledge-mcp-server.md` — fully replaced the old "deploy a second independent
+      server (own pgvector + miniserve + direct OpenRouter)" guide with the **folder-as-corpus** workflow:
+      `mkdir files/<Name>` -> auto-ingest -> **Sync corpora** (reconcile, default-OFF) -> grant -> chat,
+      plus a security section (one tool + out-of-band scoping, terminal-only creation, `corpora_worker`,
+      zero container egress) and end-to-end verification.
+    * `docs/jarvis-description.md` — §3 (central `corpora.documents`, no per-server pgvector; Windows
+      Explorer only, no web uploader, terminal-only KB creation), §4.2 (`tools.corpus` column), §4.4
+      (rewrote `documents` -> partitioned `corpora.documents` + halfvec HNSW), §5.1/§5.2 ("One Folder = One
+      Corpus"; embeddings via the Host proxy, no key in the container), §5.3 (per-corpus authorization).
+    * `docs/jarvis-app-description.md` — file tree, embeddings row (Host embed proxy), §5.6 (single tool +
+      out-of-band `x-jarvis-corpora`), §6.2 (central `corpora.documents`, no per-server DB container),
+      sovereignty note (Host brokers embeddings; container has no key/egress).
+    * `getting-started.md` — reviewed; it contains no file-knowledge/corpus specifics, so no change needed.
+  * Repo memory updated (`file-knowledge-server.md` CP24/CP25 sections).
+* **OWASP Top-10 review (Phase 3 file-knowledge):**
+  * **A01 Broken Access Control:** corpus selection is **out-of-band** — the LLM only sees one `search`
+    tool and can neither name nor widen corpora; the Host derives the granted set from `user_tool_access`
+    and injects `x-jarvis-corpora`. Fail-closed everywhere (missing/empty header, unknown/ungranted corpus
+    -> empty). New KBs are **default-OFF/opt-in**. Verified live (test items 5–9 + CP23).
+  * **A01/A04 Least privilege:** the server reaches storage only as `corpora_worker`. Re-verified live:
+    `SELECT public.users` -> **permission denied for table users**; `CREATE TABLE corpora.evil` ->
+    **permission denied for schema corpora**; DML on `corpora.documents` works (ingest + search). No DDL,
+    no cross-schema reach.
+  * **A03 Injection:** all SQL is parameterized; the vector literal is built solely from length-validated
+    numeric embeddings (never user strings); `corpus = ANY($1)` bound from the decoded header.
+  * **A10 SSRF / egress:** the MCP container holds **no** OpenRouter key and no code path to any external
+    host — every embedding flows through the Host's token-gated proxy at a **fixed** OpenRouter URL (no
+    user input in the URL). `POST /api/internal/embed` and `GET /internal/corpora` require
+    `INTERNAL_API_TOKEN` (constant-time compare). Production adds network-level zero egress via the
+    documented `fk-internal` (`internal: true`).
+  * **A05 Misconfiguration / A09:** no write/upload/mkdir surface (terminal-only KB creation); generic
+    error messages (no stack leaks); `no-store` on internal routes; loopback-only published ports in dev.
+    `proxy.ts` bypass is scoped to `/api/internal/*`, whose handlers enforce their own token.
+* **Issues faced:** `corpora_worker` privilege probe first hit **peer auth** over the unix socket — must
+  connect over TCP (`-h 127.0.0.1`) to use password auth. None otherwise.
+* **Deviations:** The connection test's positive-hit assertion is **conditional** on ingested data (skipped
+  cleanly when no corpus has rows) so `pnpm test` stays deterministic without seeding; the fail-closed and
+  no-write assertions are unconditional. `getting-started.md` needed no edits (no corpus content).
+* **Verification:** `tsc --noEmit` (server + Host) clean; `eslint` (app/lib/proxy.ts) clean;
+  `mcp-connection.test.mjs` **ALL PASSED** (with `INTERNAL_API_TOKEN` set: single tool, fail-closed scoping,
+  token gate, no-write, offline); host `mcp-infra.test.mjs` ALL PASSED. Test corpora cleaned up
+  (`corpora.documents` = 0 rows; `files/` back to `.gitkeep`).
+* **Not committed** (per workflow — the user commits manually). Suggested message:
+  `chore(file-knowledge): phase-3 hardening, security review, connection test, and docs`.

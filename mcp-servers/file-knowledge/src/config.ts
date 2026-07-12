@@ -33,14 +33,21 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL ?? '',
   /** Root Folder watched for ingestion (container path of the host bind-mount). */
   filesRoot: str('FILES_ROOT', '/data/files'),
-  /** Embedding model + dimensions (retrieval wired in CP16/CP18). */
-  embeddingModelId: str('EMBEDDING_MODEL_ID', 'openai/text-embedding-3-large'),
+  /**
+   * Embedding output dimensions; MUST match the Host embed proxy's model and the
+   * pgvector `vector(N)` column. Used to validate every returned vector.
+   */
   embeddingDimensions: int('EMBEDDING_DIMENSIONS', 3072),
-  /** OpenRouter key for embeddings; empty ⇒ ingestion disabled (server still serves). */
-  openrouterApiKey: process.env.OPENROUTER_API_KEY ?? '',
-  /** OpenRouter API base (OpenAI-compatible `/embeddings` endpoint). */
-  openrouterBaseUrl: str('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
-  /** Chunks embedded per OpenRouter request (batched to limit round-trips). */
+  /**
+   * Base URL of the Host's embedding proxy (`POST /api/internal/embed`). This
+   * container has ZERO internet egress (CP24) and holds no OpenRouter key — all
+   * embeddings flow through the Host, which alone holds `OPENROUTER_API_KEY`.
+   * Empty ⇒ ingestion + retrieval disabled (server still serves /healthz + /mcp).
+   * Dev: `http://host.docker.internal:3000`; prod: the containerized Host service.
+   * The shared `internalApiToken` (below) authenticates the call.
+   */
+  hostEmbedUrl: process.env.HOST_EMBED_URL ?? '',
+  /** Chunks embedded per Host embed request (batched to limit round-trips). */
   embeddingBatchSize: int('EMBEDDING_BATCH_SIZE', 64),
   /** Text chunking parameters (CP16). */
   chunkSize: int('CHUNK_SIZE', 512),

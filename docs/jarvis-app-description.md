@@ -99,11 +99,10 @@ jarvis/
 │   │   │                       # central DB `websearch` schema — no own container
 │   │   ├── Dockerfile
 │   │   └── .env
-│   └── file-knowledge/         # Phase 2: local RAG server — watches files/, embeds → its own pgvector
-│       ├── src/                # MCP `search` tool + chokidar ingestion + web file-explorer
-│       ├── files/              # Root Folder = host bind-mount (git-ignored) — the browsable corpus
-│       ├── migrations/         # Its OWN pgvector db (documents)
-│       └── Dockerfile          # Service added to supabase/docker-compose.yml (NO separate compose)
+│   └── file-knowledge/         # Phase 2/3: local RAG server — watches files/, embeds → central corpora.documents
+│       ├── src/                # single MCP `search` tool + chokidar ingestion + GET /internal/corpora
+│       ├── files/              # Root Folder = host bind-mount (git-ignored); each subfolder = one corpus
+│       └── Dockerfile          # Service in supabase/docker-compose.yml (storage in jarvis-db `corpora` schema)
 ├── supabase/                   # Self-hosted Supabase + searxng + web-search services
 │   ├── docker-compose.yml      # Central stack + searxng + mcp-websearch + its postgres
 │   ├── .env                    # Stack secrets (git-ignored)
@@ -188,7 +187,7 @@ jarvis-app/
 | Language | **TypeScript (strict)** | End-to-end types incl. generated DB types. |
 | AI orchestration | **Vercel AI SDK 7.x** (`ai`) | `streamText`, `useChat`; provider-agnostic. |
 | Chat model | **Gemini 3 Flash Preview via OpenRouter** (default) | Selected by env `CHAT_MODEL_ID`; swap without code change. |
-| Embeddings | **`openai/text-embedding-3-large` via OpenRouter — `vector(3072)`** | Routed through OpenRouter with the Vercel AI SDK (single `OPENROUTER_API_KEY`); model set by `EMBEDDING_MODEL_ID`. Chunking: 512 tokens / 50 overlap. |
+| Embeddings | **`openai/text-embedding-3-large` — `vector(3072)`** | The Host holds the single `OPENROUTER_API_KEY` and exposes a token-gated embed proxy (`POST /api/internal/embed`); the file-knowledge container has no key and routes every embedding through it. Model set by `EMBEDDING_MODEL_ID`. Chunking: 512 tokens / 50 overlap. |
 | MCP client | **`@ai-sdk/mcp`** (Streamable HTTP transport) | HTTP for prod; stdio only for local dev of a server. |
 | Auth / DB / Storage | **Self-hosted Supabase — full bundle** (GoTrue, Postgres 17+, pgvector, Storage, Studio, Kong, Realtime) | Docker Compose on Windows + Docker Desktop (WSL2, 8GB). |
 | Supabase client | **`@supabase/supabase-js`** + **`@supabase/ssr`** | Cookie-based SSR sessions. |
@@ -282,21 +281,23 @@ For Phase 1:
 - **MFA-gated:** every protected surface requires `aal2` (§7), so RBAC decisions are only made for
   fully-authenticated sessions.
 
-### 5.6 Retrieval path — RESOLVED: MCP-only, per-server databases
+### 5.6 Retrieval path — RESOLVED: MCP-only, central partitioned store
 
 **Decision (Q3 = A, Q4):** the Host retrieves **exclusively through each server's `search` MCP
-tool** and never queries a documents table directly. Each MCP server owns its **own dedicated
-Postgres/pgvector database instance** holding its `documents` (`vector(3072)`); the central Jarvis
-Supabase stack holds only identity, the tool registry, and RBAC.
+tool** and never queries a documents table directly. The file-knowledge server exposes a **single**
+`search` tool over **all** knowledge bases; document vectors live centrally in `corpora.documents`
+(HASH-partitioned on `corpus`) in the Jarvis DB, reached by the server as the least-privilege
+`corpora_worker` role. The Host binds the caller's granted corpora out-of-band per request (the
+`x-jarvis-corpora` header); the LLM sees one tool and can never widen the corpus set.
 
 Consequences adopted in this plan:
 
-- **Data manifests:** each server advertises a rich description/schema at the initialize handshake —
-  a "data manifest" declaring the knowledge domain it controls — so the model can route intelligently.
-- **Lazy loading:** the Host does not fan out to every server. Guided by manifests + the user's
-  prompt, only the relevant authorized `search` tools are invoked, bounding context and latency.
-- **Auditability:** all retrieval flows through the protocol, giving a clean, uniform audit
-  trail and a single place to enforce read-only method filters.
+- **Data manifests:** each corpus row advertises a description at the initialize handshake so the
+  model can route intelligently, without ever naming corpora itself.
+- **Lazy loading:** the Host does not fan out to every server. Guided by grants + the user's prompt,
+  only authorized `search` is invoked; zero granted corpora ⇒ the endpoint is not connected at all.
+- **Auditability:** all retrieval flows through the protocol, giving a clean, uniform audit trail and
+  a single place to enforce read-only method filters and out-of-band corpus scoping.
 
 > **Isolation (Q4 = A):** "own database instance" means a **separate Postgres/pgvector container per
 > MCP server** — strongest isolation, each server fully self-contained with a clean teardown. This
@@ -364,23 +365,28 @@ Holds **identity, registry, and RBAC only** — no document vectors, no chat his
 > [jarvis-description.md](jarvis-description.md) §4.4 has been updated to reflect this relocation and
 > the `vector(3072)` dimension.
 
-### 6.2 Per-server DB (owned by each MCP server)
+### 6.2 Central vector store (`corpora.documents`)
 
-Each MCP server owns a `documents` table in its **own dedicated Postgres/pgvector container** (Q4 = A):
+The file-knowledge server stores **all** knowledge bases in one table in the **central Jarvis DB**,
+HASH-partitioned on `corpus` (Phase 3 supersedes the earlier per-server-container design):
 
 ```sql
--- Lives in the MCP server's own database, NOT the central Jarvis DB.
-CREATE TABLE documents (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  content text NOT NULL,                 -- chunk text, or a descriptor for a media file
-  metadata jsonb,                        -- { filename, subfolder, mime, kind: 'text' | 'media' }
-  embedding vector(3072)                 -- text-embedding-3-large (media rows embed the descriptor)
-);
-CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);
+-- Lives in the central Jarvis DB, schema `corpora`; reached as role `corpora_worker`.
+CREATE TABLE corpora.documents (
+  corpus    text NOT NULL,                -- = top-level folder name (the KB)
+  id        uuid NOT NULL DEFAULT gen_random_uuid(),
+  content   text NOT NULL,                -- chunk text, or a descriptor for a media file
+  metadata  jsonb,                        -- { corpus, subPath, filename, mime, kind: 'text' | 'media' }
+  embedding extensions.vector(3072),      -- via the Host embed proxy (media rows embed the descriptor)
+  PRIMARY KEY (corpus, id)
+) PARTITION BY HASH (corpus);
+CREATE INDEX ON corpora.documents USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops);
 ```
 
-Because each server is single-bucket, a `tool_id` column is unnecessary (the whole DB *is* the
-bucket). The Host never reads this table directly — only via the server's `search` tool.
+The `corpus` column scopes every row to its KB; `search` filters `WHERE corpus = ANY($1)` from the
+out-of-band header. The Host never reads this table directly — only via the server's `search` tool.
+(The web-search server likewise keeps its operational state in the central DB `websearch` schema, so
+no MCP server runs its own database container anymore.)
 
 ### 6.3 Chat history — session-only, no DB  (Q2 = b)
 
@@ -573,12 +579,12 @@ MCP_SERVERS=[{"name":"web-search","url":"http://mcp-websearch:3010/mcp"}]
   steered at internal services.
 - **Prompt injection / tool poisoning:** untrusted tool descriptions are not blindly trusted;
   fingerprint/drift detection on tool definitions; read-only method filters on knowledge sources.
-- **Sovereignty (accepted Phase-1 tradeoff):** per Q1, corpus text leaves the local environment only
-  for **embeddings and inference**, both routed through **OpenRouter** via the Vercel AI SDK (single
-  provider/key), treated as "inference" under the decoupled-reasoning rule. Provider no-logging /
-  zero-data-retention routing should be enforced. Everything else — credentials, metadata, vectors,
-  files — stays local. Phase 2 may swap to local embeddings via `EMBEDDING_MODEL_ID` with no code
-  change.
+- **Sovereignty (accepted tradeoff):** per Q1, corpus text leaves the local environment only for
+  **embeddings and inference**. Both are brokered by the **Host** (which alone holds the single
+  OpenRouter key); the file-knowledge MCP container has **no key and no external egress** and reaches
+  the provider only through the Host's token-gated embed proxy. Provider no-logging / zero-data-
+  retention routing is enforced. Everything else — credentials, metadata, vectors, files — stays
+  local. Local embeddings can be swapped in via `EMBEDDING_MODEL_ID` with no code change.
 - **Resilience / no silent failure:** all external calls (LLM, embeddings, MCP servers, DB) are
   wrapped so failures surface as controlled messages, never raw stack traces or hangs (§12).
 - **Input validation:** Zod at all boundaries (tool args, forms, admin mutations).

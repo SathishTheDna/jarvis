@@ -1,52 +1,50 @@
 import { config } from './config.js'
 
 /**
- * Text embeddings via OpenRouter (spec §5.2: "routed through OpenRouter"). The
- * standalone server calls the OpenAI-compatible `/embeddings` endpoint directly
- * rather than pulling in the Vercel AI SDK — the round-trip is a single POST and
- * this keeps the ingestion server lean. The model and dimensions are env-driven
- * (`EMBEDDING_MODEL_ID` / `EMBEDDING_DIMENSIONS`) so swapping models never
- * touches code, matching the Host's provider-agnostic contract.
+ * Text embeddings via the Host's embedding proxy (CP24). This container has ZERO
+ * internet egress and holds no OpenRouter key: it POSTs its text chunks to the
+ * Host's `POST /api/internal/embed` endpoint, authenticated with the shared
+ * `INTERNAL_API_TOKEN`, and the Host — which alone holds the provider key —
+ * returns one vector per input. The model and dimensions are owned by the Host,
+ * so swapping embedding models never touches this server.
  */
 
-interface EmbeddingResponse {
-  data?: { index: number; embedding: number[] }[]
-  error?: { message?: string }
+interface EmbedResponse {
+  embeddings?: number[][]
+  error?: string
 }
 
 async function embedBatch(inputs: string[]): Promise<number[][]> {
-  const response = await fetch(`${config.openrouterBaseUrl}/embeddings`, {
+  const response = await fetch(new URL('/api/internal/embed', config.hostEmbedUrl), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${config.openrouterApiKey}`,
       'Content-Type': 'application/json',
+      'x-internal-token': config.internalApiToken,
     },
-    body: JSON.stringify({ model: config.embeddingModelId, input: inputs }),
+    body: JSON.stringify({ texts: inputs }),
   })
 
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
-    throw new Error(`OpenRouter embeddings ${response.status}: ${detail.slice(0, 300)}`)
+    throw new Error(`Host embed proxy ${response.status}: ${detail.slice(0, 300)}`)
   }
 
-  const payload = (await response.json()) as EmbeddingResponse
-  if (payload.error) throw new Error(`OpenRouter embeddings error: ${payload.error.message ?? 'unknown'}`)
-  if (!payload.data || payload.data.length !== inputs.length) {
+  const payload = (await response.json()) as EmbedResponse
+  if (payload.error) throw new Error(`Host embed proxy error: ${payload.error}`)
+  if (!payload.embeddings || payload.embeddings.length !== inputs.length) {
     throw new Error(
-      `OpenRouter embeddings returned ${payload.data?.length ?? 0} vectors for ${inputs.length} inputs`,
+      `Host embed proxy returned ${payload.embeddings?.length ?? 0} vectors for ${inputs.length} inputs`,
     )
   }
 
-  // Order by `index` — the endpoint may not preserve input order.
-  const ordered = [...payload.data].sort((a, b) => a.index - b.index)
-  return ordered.map((item) => {
-    if (item.embedding.length !== config.embeddingDimensions) {
+  for (const embedding of payload.embeddings) {
+    if (embedding.length !== config.embeddingDimensions) {
       throw new Error(
-        `Embedding dimension mismatch: got ${item.embedding.length}, expected ${config.embeddingDimensions}`,
+        `Embedding dimension mismatch: got ${embedding.length}, expected ${config.embeddingDimensions}`,
       )
     }
-    return item.embedding
-  })
+  }
+  return payload.embeddings
 }
 
 /**

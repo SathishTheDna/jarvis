@@ -64,11 +64,11 @@ export function createMcpServer(): McpServer {
       if (corpora.length === 0) {
         return jsonResult({ results: [] })
       }
-      // Retrieval needs the embedding endpoint (same model used at ingest) to
-      // vectorise the query. Without a key the corpus was never populated, so a
+      // Retrieval needs the Host embed proxy (same model used at ingest) to
+      // vectorise the query. Without it the corpus was never populated, so a
       // well-formed empty result set is the honest answer.
-      if (!config.openrouterApiKey) {
-        console.warn('[file-knowledge] search unavailable — OPENROUTER_API_KEY not set')
+      if (!config.hostEmbedUrl || !config.internalApiToken) {
+        console.warn('[file-knowledge] search unavailable — HOST_EMBED_URL / INTERNAL_API_TOKEN not set')
         return jsonResult({ results: [] })
       }
       try {

@@ -308,6 +308,22 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # CP24 egress lockdown. Primary control (all environments): this container
+    # holds NO OpenRouter key and has no code path to any external embedding
+    # provider — every embedding is POSTed to the Host's token-gated embed proxy
+    # (see HOST_EMBED_URL), so corpus text can never be exfiltrated to OpenRouter
+    # from here. `host.docker.internal` is mapped so the container can reach a
+    # Host running on the developer's machine in local dev.
+    #
+    # Production network lockdown: when the Host is containerized alongside this
+    # stack, also attach this service (and the Host) to the internal-only
+    # `fk-internal` network defined at the bottom of this file and drop the
+    # published `ports:` below — that removes all internet egress at the network
+    # layer while the two containers reach each other (and `db`) by service name.
+    # `internal: true` is NOT the dev default because it severs the published
+    # port and host.docker.internal that the host-based dev Host relies on.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${FILE_KNOWLEDGE_MCP_PORT_HOST:-3020}:3020"
     environment:
@@ -315,8 +331,11 @@ services:
       DATABASE_URL: postgres://corpora_worker:${CORPORA_WORKER_PASSWORD}@db:5432/${POSTGRES_DB:-postgres}
       FILES_ROOT: /data/files
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
-      EMBEDDING_MODEL_ID: openai/text-embedding-3-large
+      # The MCP server holds NO OpenRouter key. It POSTs text chunks to the Host's
+      # embedding proxy (POST /api/internal/embed); the Host alone holds the key.
+      # Dev (Host = `pnpm dev` on the host machine): http://host.docker.internal:3000.
+      # Containerized prod (Host on fk-internal): http://<host-service>:3000.
+      HOST_EMBED_URL: ${HOST_EMBED_URL:-http://host.docker.internal:3000}
       EMBEDDING_DIMENSIONS: "3072"
     volumes:
       # The Root Folder — same host directory browsable in Windows Explorer;
@@ -340,3 +359,18 @@ services:
 
 volumes:
   db-data:
+
+networks:
+  # Production egress-lockdown network for the file-knowledge MCP server (CP24).
+  # `internal: true` = Docker attaches NO gateway/NAT, so members have ZERO route
+  # to the internet. It is intentionally NOT wired into the services above: on
+  # Docker Desktop an internal network also severs published host ports and
+  # host.docker.internal, which the host-based dev Host needs to reach /mcp and
+  # to be reached at /api/internal/embed. Enable it in a containerized-Host
+  # deployment by attaching BOTH the Host and mcp-file-knowledge to it (and `db`),
+  # dropping mcp-file-knowledge's published `ports:`, and pointing HOST_EMBED_URL
+  # at the Host's compose service name — the two then reach each other and `db`
+  # by name with no internet egress. In local dev the always-on control is the
+  # app layer: the container holds no OpenRouter key and embeds only via the Host.
+  fk-internal:
+    internal: true

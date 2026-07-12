@@ -57,12 +57,13 @@ function isRootLevelFile(absPath: string): boolean {
 
 let warnedDisabled = false
 function ingestionEnabled(): boolean {
-  if (config.databaseUrl && config.openrouterApiKey) return true
+  if (config.databaseUrl && config.hostEmbedUrl && config.internalApiToken) return true
   if (!warnedDisabled) {
     warnedDisabled = true
     const missing = [
       config.databaseUrl ? null : 'DATABASE_URL',
-      config.openrouterApiKey ? null : 'OPENROUTER_API_KEY',
+      config.hostEmbedUrl ? null : 'HOST_EMBED_URL',
+      config.internalApiToken ? null : 'INTERNAL_API_TOKEN',
     ]
       .filter(Boolean)
       .join(', ')

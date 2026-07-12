@@ -37,6 +37,14 @@ function mustChangePassword(claims: Record<string, unknown> | undefined): boolea
  * `/update-password` (blocking chat AND MFA until the password is set).
  */
 export async function proxy(request: NextRequest) {
+  // Machine-to-machine internal endpoints (e.g. the file-knowledge embed proxy)
+  // authenticate themselves with INTERNAL_API_TOKEN and carry no user session,
+  // so they must bypass the session-based guard rather than be redirected to
+  // /login. Their own handlers enforce the token.
+  if (request.nextUrl.pathname.startsWith('/api/internal/')) {
+    return NextResponse.next({ request })
+  }
+
   let response = NextResponse.next({ request })
 
   const supabase = createServerClient(
