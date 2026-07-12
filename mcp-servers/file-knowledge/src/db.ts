@@ -43,6 +43,49 @@ function vectorLiteral(embedding: number[]): string {
   return `[${embedding.join(',')}]`
 }
 
+/** One retrieval hit: the stored chunk/pointer text, its metadata and a score. */
+export interface SearchResult {
+  content: string
+  metadata: Record<string, unknown>
+  /** Cosine similarity in [0,1] (1 = identical direction); higher is closer. */
+  score: number
+}
+
+/**
+ * Semantic nearest-neighbour retrieval over the corpus. Both the stored column
+ * and the query are cast to `halfvec(3072)` because the HNSW index is built on
+ * `((embedding)::halfvec(3072)) halfvec_cosine_ops` (pgvector caps `vector`
+ * indexes at 2000 dims) — casting the query too is what lets the planner use the
+ * index instead of a full scan. Distance `<=>` is cosine distance, so the
+ * returned score is `1 - distance`. Throws on error so the caller can surface a
+ * failed search rather than an empty one.
+ */
+export async function searchDocuments(
+  embedding: number[],
+  topK: number,
+): Promise<SearchResult[]> {
+  if (!pool) return []
+  const query = vectorLiteral(embedding)
+  const { rows } = await pool.query<{
+    content: string
+    metadata: Record<string, unknown>
+    score: number | string
+  }>(
+    `SELECT content,
+            metadata,
+            1 - ((embedding)::halfvec(3072) <=> ($1)::halfvec(3072)) AS score
+       FROM documents
+      ORDER BY (embedding)::halfvec(3072) <=> ($1)::halfvec(3072)
+      LIMIT $2`,
+    [query, topK],
+  )
+  return rows.map((row) => ({
+    content: row.content,
+    metadata: row.metadata,
+    score: typeof row.score === 'number' ? row.score : Number(row.score),
+  }))
+}
+
 /**
  * The `sha` recorded for a file's chunks (the hash of the source bytes at last
  * ingest), or null if the file is not yet in the corpus. Used to skip

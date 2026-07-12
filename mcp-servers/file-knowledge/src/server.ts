@@ -2,7 +2,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 
 import { config, DEFAULT_SEARCH_TOP_K } from './config.js'
-import { countDocuments } from './db.js'
+import { searchDocuments } from './db.js'
+import { embedTexts } from './embeddings.js'
 
 function jsonResult(payload: unknown, isError = false) {
   return {
@@ -12,11 +13,11 @@ function jsonResult(payload: unknown, isError = false) {
 }
 
 /**
- * Build the File-Knowledge MCP server. In this scaffold checkpoint (CP15) the
- * single `search` tool is registered but returns no matches — text ingestion
- * (CP16), media cataloguing (CP17) and real pgvector retrieval (CP18) are added
- * next. The tool shape and instructions are final so the Host contract — and
- * the row registered in `public.tools` — do not change later.
+ * Build the File-Knowledge MCP server. The single `search` tool embeds the
+ * caller's query and runs pgvector nearest-neighbour retrieval over the ingested
+ * corpus (text chunks from CP16 + media pointers from CP17), returning the
+ * top-k matches. The tool shape and instructions match the row registered in
+ * `public.tools`, so the Host contract does not change later.
  */
 export function createMcpServer(): McpServer {
   const server = new McpServer(
@@ -53,13 +54,27 @@ export function createMcpServer(): McpServer {
           .describe(`Maximum items to return (1-20, default ${DEFAULT_SEARCH_TOP_K}).`),
       },
     },
-    async () => {
-      // CP15 scaffold: retrieval is wired in CP18 and the corpus is empty until
-      // ingestion (CP16/CP17). Touch the DB so connectivity is exercised, then
-      // return a well-formed empty result set matching the final contract.
-      const total = await countDocuments()
-      console.log(`[file-knowledge] search called; corpus size ${total} (retrieval pending CP18)`)
-      return jsonResult({ results: [] })
+    async ({ query, top_k }) => {
+      const topK = top_k ?? DEFAULT_SEARCH_TOP_K
+      // Retrieval needs the embedding endpoint (same model used at ingest) to
+      // vectorise the query. Without a key the corpus was never populated, so a
+      // well-formed empty result set is the honest answer.
+      if (!config.openrouterApiKey) {
+        console.warn('[file-knowledge] search unavailable — OPENROUTER_API_KEY not set')
+        return jsonResult({ results: [] })
+      }
+      try {
+        const [embedding] = await embedTexts([query])
+        if (!embedding) return jsonResult({ results: [] })
+        const results = await searchDocuments(embedding, topK)
+        console.log(
+          `[file-knowledge] search ${JSON.stringify(query.slice(0, 60))} -> ${results.length} result(s)`,
+        )
+        return jsonResult({ results })
+      } catch (err) {
+        console.error('[file-knowledge] search failed:', (err as Error).message)
+        return jsonResult({ error: 'Search failed. Please try again.' }, true)
+      }
     },
   )
 

@@ -1192,3 +1192,39 @@
   container restart **skipped all three** unchanged media (no re-embed, descriptor-hash match). Deleting
   the media files propagated row deletes, returning the corpus to the single `welcome.txt` (`text`)
   seed; `GET :3020/healthz` → `{"status":"ok"}`.
+
+### Checkpoint 18: Real pgvector RAG retrieval + registry registration
+
+* **What was built:** the `search` tool now performs real semantic retrieval instead of returning the
+  CP15 empty-set stub. [db.ts](../mcp-servers/file-knowledge/src/db.ts) gained a `searchDocuments(embedding,
+  topK)` helper (plus a `SearchResult` type) that runs a pgvector nearest-neighbour query over
+  `documents`, `ORDER BY (embedding)::halfvec(3072) <=> ($1)::halfvec(3072)` and returns `1 - distance`
+  as a cosine-similarity `score`. **Both the stored column and the bound query parameter are cast to
+  `halfvec(3072)`** — that is what lets the planner use the HNSW index, which is built on
+  `((embedding)::halfvec(3072)) halfvec_cosine_ops` (pgvector caps `vector` indexes at 2000 dims, ours
+  is 3072). It reuses the existing `pg.Pool` and throws on error so a failed search surfaces as an error
+  rather than a silent empty result. [server.ts](../mcp-servers/file-knowledge/src/server.ts) now embeds
+  the caller's query with the same `embedTexts` path used at ingest, calls `searchDocuments`, and returns
+  `{ results: [{ content, metadata, score }] }` (default `top_k` = 5). With no `OPENROUTER_API_KEY` the
+  corpus was never populated, so it returns a well-formed empty set; any retrieval error returns a
+  structured `isError` payload. The stub's `countDocuments` touch was removed.
+  * `supabase/migrations/0009_seed_file_knowledge.sql` (new) — idempotent seed modeled on 0004: (1)
+    auto-registers the server in `public.tools` (`name='File Knowledge'`,
+    `endpoint_url='http://mcp-file-knowledge:3020/mcp'`, `root_folder_path='file:///data/files'`, plus a
+    data-manifest `description` telling the LLM to prefer local knowledge), guarded by
+    `WHERE NOT EXISTS (… name='File Knowledge')`; then (2) calls
+    `public.grant_default_tools_to_admins()`. Unlike Web Search (0007) it is **not** flagged
+    `default_access`, so it is **admin-only by default** (least privilege) — future admins are covered by
+    the `on_user_role_admin` trigger.
+* **Issues faced:** None.
+* **Deviations:** None. `supabase-types.ts` was **not** regenerated: 0009 is pure data (an `INSERT` plus a
+  call to an existing function) with no DDL, so the generated schema types are byte-for-byte unchanged.
+  No `jarvis-app` change was needed — the Host already discovers tools generically from the registry.
+* **Verification:** `tsc --noEmit` clean; migration applied via
+  `Get-Content … | docker exec -i jarvis-db psql -v ON_ERROR_STOP=1 …` → `INSERT 0 1` + grant ran;
+  `public.tools` now lists **File Knowledge** (`is_active=t`, `default_access=f`) alongside Web Search.
+  Image rebuilt and all services healthy. The retrieval SQL was proven directly (a self-embedding probe
+  returned the source row at `score = 1.0000`), and **end-to-end live** through the MCP endpoint: a
+  throwaway Streamable-HTTP client (`@modelcontextprotocol/sdk`) discovered the single `search` tool and
+  a `search("welcome getting started", top_k: 3)` call returned the ingested `welcome.txt` chunk with its
+  full `kind: 'text'` metadata and a real cosine `score` (~0.24). `GET :3020/healthz` → `{"status":"ok"}`.
