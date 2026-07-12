@@ -8,16 +8,13 @@ import { Check, ChevronDown, Copy, Pencil, Sparkles } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Markdown } from '@/components/markdown'
+import { CHAT_STORAGE_KEY, clearChatHistory } from '@/lib/chat-storage'
 import { cn } from '@/lib/utils'
-
-// Session-only history (§6.3): survives an accidental refresh, wiped when the tab
-// closes. There is deliberately no server-side persistence.
-const STORAGE_KEY = 'jarvis.chat.messages'
 
 function loadMessages(): UIMessage[] {
   if (typeof window === 'undefined') return []
   try {
-    const raw = window.sessionStorage.getItem(STORAGE_KEY)
+    const raw = window.sessionStorage.getItem(CHAT_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as UIMessage[]) : []
@@ -126,7 +123,7 @@ export default function ChatPage() {
   useEffect(() => {
     if (!hydratedRef.current) return
     try {
-      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(messages))
+      window.sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages))
     } catch {
       // sessionStorage may be unavailable (private mode / quota); ignore.
     }
@@ -155,11 +152,7 @@ export default function ChatPage() {
     setMessages([])
     setEditingId(null)
     setEditingText('')
-    try {
-      window.sessionStorage.removeItem(STORAGE_KEY)
-    } catch {
-      // ignore
-    }
+    clearChatHistory()
   }
 
   function startEditing(message: UIMessage) {

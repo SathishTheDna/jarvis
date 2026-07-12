@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 
-import { Button } from '@/components/ui/button'
+import { SignOutButton } from '@/components/sign-out-button'
 import { requireAal2 } from '@/lib/auth/guards'
 import { createClient } from '@/lib/supabase/server'
 
@@ -48,11 +48,7 @@ export default async function AppLayout({
           <span className="text-xs text-muted-foreground">
             {displayName}
           </span>
-          <form action={signOut}>
-            <Button type="submit" variant="outline" size="sm">
-              Sign out
-            </Button>
-          </form>
+          <SignOutButton action={signOut} />
         </div>
       </header>
       <main className="flex flex-1 flex-col">{children}</main>

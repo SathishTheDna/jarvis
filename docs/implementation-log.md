@@ -1029,3 +1029,15 @@
   satisfy the policy, so no reset/create flow breaks. **Verified** in the browser: typing `abc` showed
   **Weak** with all five requirements unmet; `Str0ng!Passw0rd#2026` flipped to **Strong** with every
   requirement met. `tsc` + `eslint` clean.
+* **Follow-up fix — clear session-only chat history on sign-out:** the chat history lives in the
+  browser's `sessionStorage` (`jarvis.chat.messages`), but sign-out is a server action that only clears
+  the auth cookies — so within the same tab the next user to sign in inherited the previous user's
+  conversation. Centralized the key + a `clearChatHistory()` helper in a new isomorphic module
+  [lib/chat-storage.ts](jarvis-app/lib/chat-storage.ts), added a client
+  [components/sign-out-button.tsx](jarvis-app/components/sign-out-button.tsx) that wipes the history on
+  click before invoking the existing server-action sign-out, and wired it into both the chat shell
+  ([`(app)/layout.tsx`](<jarvis-app/app/(app)/layout.tsx>)) and admin shell
+  ([`(admin)/layout.tsx`](<jarvis-app/app/(admin)/layout.tsx>)). The chat page
+  ([`(app)/chat/page.tsx`](<jarvis-app/app/(app)/chat/page.tsx>)) now imports the shared
+  `CHAT_STORAGE_KEY`/`clearChatHistory` (New Chat reuses the same helper). `tsc` + `eslint` clean
+  (only the pre-existing `markdown.tsx` `node` warnings).
