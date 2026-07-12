@@ -137,7 +137,7 @@ Fill in:
 - `OPENROUTER_API_KEY` = your OpenRouter key
 
 The AI model variables come pre-filled with working, ZDR-capable defaults
-(`qwen/qwen3-235b-a22b-thinking-2507`); see the comments in `.env.example` if you want to change them.
+(`google/gemini-3-flash-preview`); see the comments in `.env.example` if you want to change them.
 
 ### 3.2 Install and run
 

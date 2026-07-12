@@ -15,7 +15,7 @@ Jarvis adheres to the **Model Context Protocol (MCP)** 4-role model to ensure mo
 1.  **MCP Host (Next.js App):** The primary user interface. It manages the chat session, authenticates users, and orchestrates tool calls between the LLM and the local servers [339, 435, Conversation History].
 2.  **MCP Client:** A protocol handler embedded in the Host that performs the "initialization handshake," discovers server capabilities, and validates JSON-RPC 2.0 requests against strict schemas.
 3.  **MCP Servers (The Data Workers):** Independent Node.js/Python instances running in Docker. Each server is responsible for one specific "Root Folder" of data and exposes it to the client via the standard protocol [339, 436, Conversation History].
-4.  **LLM (The Reasoning Engine):** Accessed via the Vercel AI SDK. Jarvis defaults to **Qwen3 235B A22B Thinking** via **OpenRouter** (chat and embeddings both routed through OpenRouter), allowing for "constant code" regardless of the underlying inference service [363, Conversation History].
+4.  **LLM (The Reasoning Engine):** Accessed via the Vercel AI SDK. Jarvis defaults to **Google Gemini 3 Flash Preview** via **OpenRouter** (chat and embeddings both routed through OpenRouter), allowing for "constant code" regardless of the underlying inference service [363, Conversation History].
 
 > **Default Web Search server:** Jarvis ships one built-in MCP server beyond the file/knowledge
 > workers — a **Web Search** server (SearXNG-backed) that lets Jarvis search the public internet
@@ -142,9 +142,9 @@ SUPABASE_ANON_KEY=your-local-key
 
 # AI ORCHESTRATION (chat + embeddings both via OpenRouter through the Vercel AI SDK)
 OPENROUTER_API_KEY=your-cloud-api-key
-CHAT_MODEL_ID=qwen/qwen3-235b-a22b-thinking-2507
-CHAT_MODEL_CONTEXT_LENGTH=128000     # ZDR-safe floor across eligible OpenRouter endpoints
-CHAT_MODEL_MAX_OUTPUT_TOKENS=16384   # ZDR-safe floor; reserved for the reply / generation cap
+CHAT_MODEL_ID=google/gemini-3-flash-preview
+CHAT_MODEL_CONTEXT_LENGTH=1048576    # gemini-3-flash-preview 1M-token context window
+CHAT_MODEL_MAX_OUTPUT_TOKENS=65536   # reserved for the reply / generation cap
 EMBEDDING_MODEL_ID=openai/text-embedding-3-large
 EMBEDDING_MODEL_MAX_INPUT_TOKENS=8191  # max tokens per embed request (chunking bound)
 EMBEDDING_MODEL_DIMENSIONS=3072        # output vector size; must match pgvector vector(N)

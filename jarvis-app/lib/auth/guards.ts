@@ -6,7 +6,8 @@ import { createClient } from '@/lib/supabase/server'
 
 /**
  * Server-side guard for the protected `(app)` area. Enforces, in order:
- *  1. an authenticated session (verified claims — never `getSession()`),
+ *  1. an authenticated session (JWT verified via `getClaims()`/`getUser()` —
+ *     the stored `session.user` object is never trusted),
  *  2. a full `aal2` (MFA-verified) assurance level.
  *
  * Routing when not satisfied:
@@ -19,12 +20,23 @@ import { createClient } from '@/lib/supabase/server'
 export async function requireAal2() {
   const supabase = await createClient()
 
-  const { data: claimsData } = await supabase.auth.getClaims()
+  // Read ONLY the raw token from the stored session (never the insecure `user`
+  // object). The token itself is verified below via `getClaims()`/`getUser()`.
+  const { data: sessionData } = await supabase.auth.getSession()
+  const token = sessionData.session?.access_token
+  if (!token) {
+    redirect('/login')
+  }
+
+  // Verify the JWT (server-side for HS256), so the claims can be trusted.
+  const { data: claimsData } = await supabase.auth.getClaims(token)
   if (!claimsData?.claims) {
     redirect('/login')
   }
 
-  const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  // Pass the verified token so AAL resolves factors via `getUser(jwt)` (Auth
+  // server) instead of the insecure `getSession().user` fallback.
+  const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token)
   if (error || !aal) {
     redirect('/login')
   }
@@ -50,12 +62,23 @@ export async function verifyAal2(): Promise<
 > {
   const supabase = await createClient()
 
-  const { data: claimsData } = await supabase.auth.getClaims()
+  // Read ONLY the raw token from the stored session (never the insecure `user`
+  // object). The token itself is verified below via `getClaims()`/`getUser()`.
+  const { data: sessionData } = await supabase.auth.getSession()
+  const token = sessionData.session?.access_token
+  if (!token) {
+    return { ok: false }
+  }
+
+  // Verify the JWT (server-side for HS256); never trust the stored `user`.
+  const { data: claimsData } = await supabase.auth.getClaims(token)
   if (!claimsData?.claims) {
     return { ok: false }
   }
 
-  const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  // Pass the verified token so AAL resolves factors via `getUser(jwt)` (Auth
+  // server) instead of the insecure `getSession().user` fallback.
+  const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token)
   if (error || !aal || aal.currentLevel !== 'aal2') {
     return { ok: false }
   }

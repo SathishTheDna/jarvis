@@ -21,6 +21,28 @@ export type McpServer = {
 }
 
 /**
+ * Make a registered endpoint reachable from the current process. The registry
+ * stores compose-internal hostnames (e.g. `http://mcp-websearch:3010/mcp`),
+ * which only resolve for a containerized Host on the compose network. When the
+ * Host runs on the *host* (local `pnpm dev`), those names don't resolve, so set
+ * `MCP_HOST_LOOPBACK=1` to rewrite each endpoint's host to `localhost` — the
+ * loopback-published compose port. No-op in production (containerized Host),
+ * where the service names resolve directly.
+ */
+function toReachableEndpoint(url: string): string {
+  if (!process.env.MCP_HOST_LOOPBACK) {
+    return url
+  }
+  try {
+    const parsed = new URL(url)
+    parsed.hostname = 'localhost'
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
+/**
  * Load every active MCP server from the central registry (`public.tools`
  * where `is_active = true`). The caller supplies the Supabase client so the
  * query runs under the caller's own RLS context (an `aal2` session or the
@@ -45,7 +67,7 @@ export async function loadActiveServers(
     id: row.id,
     name: row.name,
     description: row.description,
-    endpointUrl: row.endpoint_url,
+    endpointUrl: toReachableEndpoint(row.endpoint_url),
     rootFolderPath: row.root_folder_path,
   }))
 }

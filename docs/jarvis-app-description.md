@@ -174,7 +174,7 @@ jarvis-app/
 | Framework | **Next.js (App Router, latest stable)** | Route Handlers + Server Actions for the Host. |
 | Language | **TypeScript (strict)** | End-to-end types incl. generated DB types. |
 | AI orchestration | **Vercel AI SDK 7.x** (`ai`) | `streamText`, `useChat`; provider-agnostic. |
-| Chat model | **Qwen3 235B A22B Thinking via OpenRouter** (default) | Selected by env `CHAT_MODEL_ID`; swap without code change. |
+| Chat model | **Gemini 3 Flash Preview via OpenRouter** (default) | Selected by env `CHAT_MODEL_ID`; swap without code change. |
 | Embeddings | **`openai/text-embedding-3-large` via OpenRouter — `vector(3072)`** | Routed through OpenRouter with the Vercel AI SDK (single `OPENROUTER_API_KEY`); model set by `EMBEDDING_MODEL_ID`. Chunking: 512 tokens / 50 overlap. |
 | MCP client | **`@ai-sdk/mcp`** (Streamable HTTP transport) | HTTP for prod; stdio only for local dev of a server. |
 | Auth / DB / Storage | **Self-hosted Supabase — full bundle** (GoTrue, Postgres 17+, pgvector, Storage, Studio, Kong, Realtime) | Docker Compose on Windows + Docker Desktop (WSL2, 8GB). |
@@ -506,9 +506,9 @@ SUPABASE_SERVICE_ROLE_KEY=your-local-service-role-key   # SERVER-ONLY, never exp
 OPENROUTER_API_KEY=...
 # Chat model + its token budget. The context window is shared by input AND output,
 # so the app reserves output tokens and summarizes old turns to fit the remainder.
-CHAT_MODEL_ID=qwen/qwen3-235b-a22b-thinking-2507
-CHAT_MODEL_CONTEXT_LENGTH=128000     # ZDR-safe floor (Venice); DeepInfra/Novita allow more
-CHAT_MODEL_MAX_OUTPUT_TOKENS=16384   # ZDR-safe floor (Venice); DeepInfra/Novita allow 32768
+CHAT_MODEL_ID=google/gemini-3-flash-preview
+CHAT_MODEL_CONTEXT_LENGTH=1048576    # gemini-3-flash-preview 1M-token context window
+CHAT_MODEL_MAX_OUTPUT_TOKENS=65536   # reserved for the reply / generation cap
 # Embedding model: input token limit (ingestion chunking bound) + output vector size.
 EMBEDDING_MODEL_ID=openai/text-embedding-3-large
 EMBEDDING_MODEL_MAX_INPUT_TOKENS=8191  # max tokens accepted per embed request
@@ -610,7 +610,7 @@ separate Postgres/pgvector container per MCP server.
 
 | # | Decision |
 |---|---|
-| Q1 | Cloud embeddings accepted as "inference" (Phase 1). **Chat and embeddings both route through OpenRouter via the Vercel AI SDK** (OpenRouter exposes an embeddings API → single `OPENROUTER_API_KEY`, no separate OpenAI key). Chat = `qwen/qwen3-235b-a22b-thinking-2507` (ZDR-enforced); embeddings = `openai/text-embedding-3-large` (`vector(3072)`); chunking 512 tokens / 50 overlap; models via `CHAT_MODEL_ID`/`EMBEDDING_MODEL_ID`. |
+| Q1 | Cloud embeddings accepted as "inference" (Phase 1). **Chat and embeddings both route through OpenRouter via the Vercel AI SDK** (OpenRouter exposes an embeddings API → single `OPENROUTER_API_KEY`, no separate OpenAI key). Chat = `google/gemini-3-flash-preview` (ZDR-enforced); embeddings = `openai/text-embedding-3-large` (`vector(3072)`); chunking 512 tokens / 50 overlap; models via `CHAT_MODEL_ID`/`EMBEDDING_MODEL_ID`. |
 | Q2 | **No** server-side chat persistence. Session-only history in `sessionStorage`; "New Chat" reset; `CHAT_MODEL_CONTEXT_LENGTH` summarization guardrail. `conversations`/`messages` dropped. |
 | Q3 | Retrieval **only** via each server's `search` MCP tool; Host never queries documents directly. Data manifests + lazy loading. |
 | Q4 | Naming confirmed (`jarvis-app`, `mcp-servers/`, `supabase/`). Each MCP server runs its **own dedicated Postgres/pgvector container** (option A — strongest isolation) holding its `documents`; central DB keeps only identity + registry + RBAC. |
