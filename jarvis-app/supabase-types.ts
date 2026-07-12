@@ -11,6 +11,7 @@ export type Database = {
     Tables: {
       tools: {
         Row: {
+          corpus: string | null
           default_access: boolean
           description: string | null
           endpoint_url: string
@@ -20,6 +21,7 @@ export type Database = {
           root_folder_path: string
         }
         Insert: {
+          corpus?: string | null
           default_access?: boolean
           description?: string | null
           endpoint_url: string
@@ -29,6 +31,7 @@ export type Database = {
           root_folder_path: string
         }
         Update: {
+          corpus?: string | null
           default_access?: boolean
           description?: string | null
           endpoint_url?: string

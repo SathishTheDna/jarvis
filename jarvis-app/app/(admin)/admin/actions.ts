@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache'
 
 import { requireAdmin } from '@/lib/auth/guards'
 import { validatePasswordStrength } from '@/lib/auth/password'
+import { reconcileCorpora } from '@/lib/mcp/reconcile'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 
@@ -55,6 +56,21 @@ export async function setUserRole(formData: FormData): Promise<void> {
   await admin.from('users').update({ role }).eq('id', userId)
 
   revalidatePath('/admin/users')
+  revalidatePath('/admin/tools')
+}
+
+/**
+ * Re-sync the registry with the file-knowledge server's corpus folders on demand
+ * (the Tools page also reconciles on load). Mirrors each top-level folder as a
+ * default-OFF `public.tools` row and deactivates rows whose folder disappeared.
+ * Best-effort — {@link reconcileCorpora} never throws.
+ */
+export async function syncCorpora(): Promise<void> {
+  await requireAdmin()
+
+  const admin = createAdminClient()
+  await reconcileCorpora(admin)
+
   revalidatePath('/admin/tools')
 }
 

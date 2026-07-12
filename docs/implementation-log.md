@@ -1464,3 +1464,50 @@
     leaving `corpora.documents` empty (`remaining=0`).
 * **Not committed** (per workflow — the user commits manually). Suggested message:
   `feat(file-knowledge): corpus-tagged ingest + out-of-band search on jarvis-db; drop dedicated DB + miniserve`.
+
+### Checkpoint 22: Registry `corpus` column + folder->registry reconciliation
+
+* **What was built:**
+  * **Migration `supabase/migrations/0013_tools_corpus.sql`** (idempotent): `ALTER TABLE public.tools ADD
+    COLUMN IF NOT EXISTS corpus text`; partial unique index `tools_corpus_key ON public.tools (corpus)
+    WHERE corpus IS NOT NULL` (so the many `corpus IS NULL` rows are never constrained); and retired the
+    CP18/`0009` singleton `name='File Knowledge'` row (`DELETE ... WHERE name='File Knowledge' AND corpus
+    IS NULL` -> its `user_tool_access` grants cascade away). Regenerated `jarvis-app/supabase-types.ts`
+    (UTF-8 no-BOM) so `tools.corpus: string | null` is in Row/Insert/Update.
+  * **`jarvis-app/lib/mcp/reconcile.ts`** (NEW): `reconcileCorpora(admin)` fetches the file-knowledge
+    server's read-only `GET {FILE_KNOWLEDGE_INTERNAL_URL}/internal/corpora` (header
+    `x-internal-token: INTERNAL_API_TOKEN`, `cache:'no-store'`). `fetchCorpora()` returns `null` (not
+    `[]`) on any unreachable/misconfigured/HTTP-error case so a transient outage never mass-deactivates
+    rows. For each folder: insert a default-OFF row (`corpus=name`, shared endpoint
+    `http://mcp-file-knowledge:3020/mcp`, `root_folder_path=file:///data/files/<name>`, `is_active=true`,
+    `default_access=false`, generic LLM manifest description) or reactivate an existing inactive row;
+    folders that disappeared flip `is_active=false` (row + grants kept). Best-effort, `import 'server-only'`,
+    never throws (23505 concurrent-insert ignored).
+  * **`app/(admin)/admin/tools/page.tsx`**: reconciles on RSC load (`await reconcileCorpora(admin)` before
+    the registry query), now selects `corpus`, and renders a **"Sync corpora"** button wired to a new
+    `syncCorpora()` server action (`actions.ts`, re-verifies `requireAdmin()`, reconciles, revalidates).
+    `tools-registry.tsx` `RegistryTool` gained `corpus: string | null` and shows a "Corpus" badge.
+  * **Env:** `jarvis-app/.env(.example)` add `FILE_KNOWLEDGE_INTERNAL_URL` (compose hostname in the
+    example, `http://127.0.0.1:3020` loopback in `.env.local`) and `INTERNAL_API_TOKEN` (matches
+    `supabase/.env`).
+* **Issues faced:** First `supabase gen types` run captured stdout into a `$var` and passed the resulting
+  `string[]` to `[IO.File]::WriteAllText`, which space-joins the array -> the whole file collapsed onto one
+  line. Fixed by redirecting to the file first (preserves newlines, UTF-16) then reading `-Raw` and
+  re-encoding UTF-8 no-BOM (237 lines).
+* **Deviations:** Plan said "upsert one row per corpus"; used an explicit select-then-insert/update instead
+  of `.upsert(onConflict:'corpus')` because a PostgREST upsert cannot use a **partial** unique index as its
+  `ON CONFLICT` arbiter (needs the matching `WHERE` predicate). Same net effect, and the partial index still
+  guards data integrity. Added a small "Corpus" badge (not in plan) for admin clarity.
+* **Verification (programmatic, throwaway `scripts/cp22-check.mts`, since deleted — ran the REAL
+  `reconcileCorpora` with a service-role client via `node --conditions=react-server --env-file=.env.local`):**
+  * `tsc --noEmit` clean; `eslint` clean; migration applied (`ALTER TABLE` / `CREATE INDEX` / `DELETE 1` =
+    the singleton removed).
+  * Created `files/Sales` + `files/Engineering` -> `/internal/corpora` -> `{"corpora":["Engineering","Sales"]}`;
+    reconcile inserted both rows `is_active=t, default_access=f`.
+  * `user_tool_access` rows for corpus tools = **0** (default-off / opt-in, least privilege).
+  * Removed `files/Engineering` -> reconcile -> Engineering `is_active=f`, Sales stays `t`; re-created it ->
+    reconcile -> back to `t` (idempotent cycle, no duplicate rows).
+  * Cleanup: throwaway script + both test folders deleted; `DELETE FROM public.tools WHERE corpus IS NOT
+    NULL` (DELETE 2); `files/` back to just `.gitkeep`.
+* **Not committed** (per workflow — the user commits manually). Suggested message:
+  `feat(host): tools.corpus column + read-only folder->registry reconciliation (default-off)`.
