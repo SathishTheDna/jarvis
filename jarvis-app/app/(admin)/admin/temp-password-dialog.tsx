@@ -25,13 +25,35 @@ export function TempPasswordDialog({
   const [copied, setCopied] = useState(false)
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(password)
+    let ok = false
+    // Preferred path: the async Clipboard API (requires a secure context).
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(password)
+        ok = true
+      } catch {
+        // Fall through to the legacy path below.
+      }
+    }
+    // Fallback for insecure contexts (e.g. the dev server reached over a LAN
+    // IP): select the read-only field and use the legacy execCommand copy.
+    if (!ok) {
+      const input = document.getElementById('temp-password') as HTMLInputElement | null
+      if (input) {
+        input.focus()
+        input.select()
+        try {
+          ok = document.execCommand('copy')
+        } catch {
+          ok = false
+        }
+        input.setSelectionRange(0, 0)
+        input.blur()
+      }
+    }
+    if (ok) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // Clipboard may be unavailable (e.g. insecure context); the admin can
-      // still select the value manually.
     }
   }
 
