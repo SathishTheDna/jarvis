@@ -116,6 +116,83 @@ and installs the identity-sync triggers.
 > only inside the compose network. Inspect it with `docker exec -it jarvis-web-search-db psql -U
 > websearch -d websearch`.
 
+### 2.6 User provisioning is out-of-band (Zero-Email)
+
+Jarvis is an **air-gapped, Zero-Email** deployment: there is **no SMTP relay** and **no transactional
+email**. GoTrue runs with `GOTRUE_MAILER_AUTOCONFIRM=true`, so accounts are confirmed on creation
+without sending anything.
+
+- **Create user / Reset password:** An admin creates users and resets passwords from the Admin
+  dashboard. Each action generates a **one-time temporary password** that is shown to the admin
+  **once**, to be shared with the user over a secure channel (e.g. Slack).
+- **First sign-in:** The user signs in with the temporary password and is force-redirected to
+  `/update-password` to set their own password, then through TOTP MFA enrollment/challenge before
+  reaching the chat.
+- **Forgot password:** There is no self-service reset. Users contact an admin, who issues a new
+  temporary password from **Admin → Users → (the user) → Reset password**.
+
+No SMTP configuration is required anywhere. See [docs/implementation-log.md](docs/implementation-log.md)
+for the architectural rationale.
+
+### 2.7 Admin lockout recovery (manual DB reset)
+
+A normal user who forgets their password is recovered by an admin from the dashboard. But if an
+**admin** is locked out (forgot their password and/or lost their authenticator) and **no other admin**
+is available to do it for them, there is no dashboard path — recover directly against the database.
+
+Do it in one of two ways:
+
+- **Preferred — ask another admin.** Any other admin can reset you from **Admin → Users → (you) →
+  Reset password** (issues a one-time password, clears your authenticator, and forces you back through
+  set-password + TOTP). Use the manual DB reset below only when you are the *last* admin.
+- **Manual DB reset (last-admin escape hatch).** Run the block below as the `postgres` superuser — in
+  Studio's SQL Editor (http://localhost:54323) or via psql
+  (`docker exec -it jarvis-db psql -U postgres -d postgres`). It mirrors exactly what the app's
+  **Reset password** action does: set a one-time password, strip enrolled MFA factors, invalidate
+  sessions, and raise the forced-change flag in **both** the JWT `app_metadata` claim (read by the
+  route guard in [jarvis-app/proxy.ts](jarvis-app/proxy.ts)) and the durable
+  `public.users.requires_password_change` column.
+
+```sql
+DO $$
+DECLARE
+  v_email        text := 'admin@jarvis.local';   -- the locked-out admin
+  v_new_password text := 'Recover!2026temp';     -- one-time; you reset it on next sign-in
+  v_uid          uuid;
+BEGIN
+  SELECT id INTO v_uid FROM auth.users WHERE email = v_email;
+  IF v_uid IS NULL THEN RAISE EXCEPTION 'No auth user with email %', v_email; END IF;
+
+  -- 1. Set a new temporary password. GoTrue stores bcrypt hashes; pgcrypto lives in the
+  --    `extensions` schema. Also mirror the forced-change flag into the app_metadata claim.
+  UPDATE auth.users
+     SET encrypted_password = extensions.crypt(v_new_password, extensions.gen_salt('bf')),
+         raw_app_meta_data  = coalesce(raw_app_meta_data, '{}'::jsonb)
+                              || '{"requires_password_change": true}'::jsonb,
+         updated_at = now()
+   WHERE id = v_uid;
+
+  -- 2. Strip enrolled MFA factors (and any challenges). Required, not just tidy: GoTrue refuses an
+  --    aal1 password change while a verified factor exists, and the forced-change guard runs before
+  --    the MFA challenge — leaving a factor would deadlock /update-password.
+  DELETE FROM auth.mfa_challenges WHERE factor_id IN (SELECT id FROM auth.mfa_factors WHERE user_id = v_uid);
+  DELETE FROM auth.mfa_factors    WHERE user_id = v_uid;
+
+  -- 3. Invalidate any lingering sessions so no stale aal2 session survives recovery.
+  DELETE FROM auth.sessions WHERE user_id = v_uid;
+
+  -- 4. Durable mirror of the forced-change flag in the app schema.
+  UPDATE public.users SET requires_password_change = true WHERE id = v_uid;
+
+  RAISE NOTICE 'Recovery applied for % (%).', v_email, v_uid;
+END $$;
+```
+
+Then sign in at http://localhost:3000 with the one-time password. You're force-redirected to
+**`/update-password`** to set a new password, then to **`/mfa/enroll`** to re-enroll TOTP, and finally
+to **`/chat`** — your `admin` role and tool grants are untouched. (This is the same runbook validated
+by the manual end-to-end test recorded in [docs/implementation-log.md](docs/implementation-log.md).)
+
 ---
 
 ## 3. Start the Host app
@@ -138,6 +215,10 @@ Fill in:
 
 The AI model variables come pre-filled with working, ZDR-capable defaults
 (`google/gemini-3-flash-preview`); see the comments in `.env.example` if you want to change them.
+
+> **No hard-coded config.** Every configurable value — URLs, ports, the MCP health-check path — is
+> read from the environment. Never hard-code these in source.
+
 
 ### 3.2 Install and run
 
@@ -203,7 +284,41 @@ The `on_user_role_admin` trigger grants all active tools automatically on promot
 
 ---
 
-## 7. Run the tests
+## 7. Using the admin dashboard
+
+Once signed in as an **admin** (aal2), an **Admin** link appears in the header → it opens the
+dashboard at **`/admin`** with two menus:
+
+- **Tools** (`/admin/tools`) — the global MCP registry. Each server shows a **real-time
+  Online/Offline** status (the backend pings each container's health-check path — `MCP_HEALTH_PATH`,
+  default `/healthz` — every few seconds via `/api/admin/health`). Toggle a server off to disable it
+  for **everyone** (a global kill switch); existing per-user grants are preserved.
+- **Users** (`/admin/users`) — the roster of every account. Per user you can:
+  - **Promote/Demote** their role (you cannot demote yourself — a self-lockout guard).
+  - **Remove** them: their account is permanently deleted.
+  - **Create** a new person (button at the top): enter an email and Jarvis creates the account with
+    a **one-time temporary password** shown to you once. Share it over a secure channel; on first
+    sign-in the user is forced to set their own password (`/update-password`) and then through
+    **mandatory TOTP enrollment** before reaching chat. New users start with the **default-access**
+    tools (currently **Web Search**, enabled for everyone); all other tools are opt-in.
+  - **Click a user row** to open their per-tool configuration matrix and grant/revoke individual MCP
+    servers (`public.user_tool_access`). The per-user page's password control adapts to whose page it
+    is:
+    - **Another user's page** → a **Reset password** action that generates a fresh **one-time
+      temporary password** (shown once), clears their authenticator, and forces them back through the
+      set-password + MFA flow. After you dismiss the dialog (or refresh/navigate away and back), the
+      button reappears; clicking it again generates a **new** random password.
+    - **Your own page** → a **Change your password** form: type a new password and it takes effect
+      immediately (you're already `aal2`), with **no** temporary password and **no** MFA
+      re-enrollment.
+
+> User creation, removal, and password resets are all **out-of-band** (no email) — see
+> [§2.6](#26-user-provisioning-is-out-of-band-zero-email). A **locked-out last admin** who cannot sign
+> in at all recovers via the manual DB runbook in [§2.7](#27-admin-lockout-recovery-manual-db-reset).
+
+---
+
+## 8. Run the tests
 
 Backend flows ship with executable tests. With the stack up, run these from the **repo root**:
 

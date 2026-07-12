@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
@@ -22,7 +23,7 @@ export default function LoginPage() {
     setLoading(true)
 
     const supabase = createClient()
-    const { error: signInError } = await supabase.auth.signInWithPassword({
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({
       email,
       password,
     })
@@ -30,6 +31,18 @@ export default function LoginPage() {
     setLoading(false)
     if (signInError) {
       setError(signInError.message)
+      return
+    }
+
+    // Users signing in with an admin-issued temporary password must set their
+    // own password first (the proxy enforces this too; routing here avoids a
+    // bounce through /chat).
+    const mustChangePassword =
+      (data.user?.app_metadata as { requires_password_change?: boolean } | undefined)
+        ?.requires_password_change === true
+    if (mustChangePassword) {
+      router.replace('/update-password')
+      router.refresh()
       return
     }
 
@@ -67,9 +80,17 @@ export default function LoginPage() {
         </div>
 
         <div className="space-y-2">
-          <label htmlFor="password" className="text-sm font-medium">
-            Password
-          </label>
+          <div className="flex items-center justify-between">
+            <label htmlFor="password" className="text-sm font-medium">
+              Password
+            </label>
+            <Link
+              href="/forgot-password"
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Forgot password?
+            </Link>
+          </div>
           <input
             id="password"
             type="password"

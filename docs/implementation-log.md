@@ -754,3 +754,234 @@
 * **Deviations:** none — additive UI + streaming config; no DB, API-contract, or auth change. The
   Copy button still copies only the answer text (`textOf`), never the reasoning.
 * **Deviations:** none — the changes are additive guardrails; no public API or DB change.
+
+---
+
+### Checkpoint 13: Admin dashboard, auth & user management (SMTP + real-time health)
+* **What was built:** A full pass over the admin dashboard, invite/removal/password-reset flows, and
+  live MCP health pinging. Everything configurable is **env-driven** — no hard-coded URLs, ports, SMTP
+  credentials, health paths, or organization name.
+  * **Env, SMTP & docs (§1):**
+    * `supabase/docker-compose.yml` — GoTrue now takes an external SMTP relay (Resend):
+      `GOTRUE_SMTP_HOST/PORT/USER/PASS`, `GOTRUE_SMTP_ADMIN_EMAIL=${SMTP_SENDER_EMAIL}`,
+      `GOTRUE_SMTP_SENDER_NAME=${ORGANIZATION_NAME} Jarvis`, plus explicit `GOTRUE_MAILER_URLPATHS_*`
+      (invite/recovery/confirmation/email-change all `/auth/v1/verify`, so GoTrue verifies server-side
+      then redirects to the Host `SITE_URL`).
+    * `supabase/.env.example` + `supabase/.env` — added `ORGANIZATION_NAME=local` (with a branding
+      comment), and the `SMTP_HOST/PORT/USER/PASS/SMTP_SENDER_EMAIL` block (Resend defaults).
+    * `jarvis-app/.env.example` + `.env.local` — added `SITE_URL`, `ORGANIZATION_NAME`, the same
+      `SMTP_*` block (for the custom removal email), and MCP health knobs `MCP_HEALTH_PATH=/healthz` /
+      `MCP_HEALTH_TIMEOUT_MS`.
+    * `getting-started.md` — new §2.6 "Configure Resend" (free tier, credentials in both env files,
+      `docker compose up -d auth`), a §7 "Using the admin dashboard" walkthrough, env-list updates in
+      §3.1 (SITE_URL/ORGANIZATION_NAME/SMTP), and a "no hard-coded config" note. Tests renumbered to §8.
+  * **Live MCP health pinging (§3):**
+    * `jarvis-app/lib/mcp/health.ts` (new) — `healthUrlFor(endpoint)` derives the probe URL from a
+      registered endpoint by swapping the path for `MCP_HEALTH_PATH` (default `/healthz`) and applying
+      the same `MCP_HOST_LOOPBACK` rewrite as the registry; `pingActiveServers(supabase)` pings every
+      `is_active` server in parallel (env-driven timeout) and returns `online`/`offline` — never throws.
+    * `jarvis-app/app/api/admin/health/route.ts` (new) — admin-only (`verifyAdmin`, fail-closed `401`)
+      JSON endpoint the dashboard polls; `force-dynamic` + `no-store` so status is always live.
+    * `jarvis-app/lib/auth/guards.ts` — added `verifyAdmin()`, a **non-redirecting** admin check
+      (returns `{ ok }`) for API routes, mirroring `verifyAal2()`.
+    * `app/(admin)/admin/use-tool-health.tsx` (new, client) — `useToolHealth()` polls `/api/admin/health`
+      every 8 s → live `toolId → status` map, plus a `HealthPill` (colored pulsing dot).
+    * `app/(admin)/admin/tools/tools-registry.tsx` (new, client) + rewritten `tools/page.tsx` — the
+      registry now renders per-server **Online/Offline** live status and an accessible activate toggle
+      (`role="switch"`). Deactivation flips `is_active` only (global kill switch) and **never** deletes
+      grants. The old per-user matrix was moved off this page (now per-user detail).
+  * **User roster & quick actions (§4) + per-user config (§5):**
+    * `app/(admin)/admin/users/users-roster.tsx` (new, client) + rewritten `users/page.tsx` — a polished
+      roster (service-role read): avatar, role badge, granted-tool count, **Invite** panel (top),
+      per-row **Promote/Demote** (self-demotion still blocked in the action) and **Remove** (JS confirm),
+      and clickable rows → `/admin/users/[id]`.
+    * `app/(admin)/admin/users/[id]/page.tsx` + `user-tools-matrix.tsx` (new) — the per-user tool matrix:
+      every MCP server with its live health and a grant/revoke switch that writes
+      `public.user_tool_access`.
+  * **Admin server actions:** `app/(admin)/admin/actions.ts` — added `inviteUser` (Supabase
+    `admin.inviteUserByEmail`, `redirectTo=${SITE_URL}/auth/update-password`), `removeUser` (sends the
+    SMTP removal notice **before** `admin.deleteUser`; self-removal guarded), and `sendPasswordReset`
+    (`resetPasswordForEmail` via the anon cookie client; enumeration-safe generic success). New
+    `inviteUser`/`removeUser`/`sendPasswordReset` are `useActionState`-shaped (`ActionResult`). All still
+    re-verify `requireAdmin()` first (except `sendPasswordReset`, which is public by design).
+    `setToolAccess` now also revalidates `/admin/users/[id]`.
+  * **Custom email:** `jarvis-app/lib/email/smtp.ts` (new) — `server-only` nodemailer transport (added
+    `nodemailer` + `@types/nodemailer`); `sendRemovalEmail(to)` sends *"You have been removed from the
+    ${ORGANIZATION_NAME} Jarvis AI system environment."* Best-effort (never throws; returns `{sent}`).
+  * **Invite / forgot-password / MFA guardrail (§6, §7):**
+    * `app/(auth)/auth/update-password/page.tsx` (new, client) — the invite **and** recovery landing:
+      establishes the session from the URL-hash tokens (`setSession`, then scrubs the hash), lets the
+      user set a password (`updateUser`), then routes to `/chat` where `requireAal2` forces
+      `/mfa/enroll` (invite) or `/mfa` (recovery).
+    * `app/(auth)/forgot-password/page.tsx` (new, client) — "Forgot password" page driving
+      `sendPasswordReset`; a link was added to the login page.
+    * `proxy.ts` — `PUBLIC_PATHS` gained `/forgot-password` (`/auth/*` already covers update-password).
+    * Least privilege preserved: invited users are `role='user'` with **zero** grants until an admin
+      grants tools in the matrix.
+  * **Navigation:** `(admin)/layout.tsx` gained a **Dashboard** nav link; the `(app)` shell's Admin link
+    now targets `/admin` (the new landing `app/(admin)/admin/page.tsx` — two polished count cards).
+* **Verified:**
+  * `pnpm exec tsc --noEmit` clean; `pnpm lint` → 0 errors (only the pre-existing `markdown.tsx` `node`
+    warnings); `pnpm build` compiled all routes incl. new `/admin`, `/admin/users/[id]`,
+    `/api/admin/health`, `/auth/update-password`, `/forgot-password`.
+  * `docker compose config` valid with the new SMTP/ORG vars; `docker compose up -d auth` →
+    `jarvis-auth Up (healthy)` with the SMTP env applied.
+  * Health derivation confirmed live: `GET http://localhost:3010/healthz` → **200** (the URL
+    `healthUrlFor` targets), so the dashboard reports the web-search server **Online**.
+  * Route-guard smoke test (unauth, dev): `/forgot-password` → **200**, `/auth/update-password` →
+    **200** (public); `/admin`, `/admin/users`, `/api/admin/health` → **307 → /login** (proxy). The
+    route's own `verifyAdmin()` **401** governs authenticated-but-non-admin API calls (defense in depth).
+* **Issues faced:**
+  * `use-tool-health` initially had a `.ts` extension but contains JSX (`HealthPill`) — renamed to
+    `.tsx`.
+  * The forgot-password page's relative import to the admin actions module was off by one directory
+    (`../` vs `../../` across the `(auth)`/`(admin)` route groups) — fixed.
+* **Deviations:**
+  * **Email link flow uses GoTrue's default server-side `/auth/v1/verify`** (implicit redirect with
+    hash tokens) rather than a token-hash `/auth/confirm` route handler. For self-hosted GoTrue the
+    email link's base is `API_EXTERNAL_URL` (Kong), not `SITE_URL`, so pointing `URLPaths` at an app
+    route would break; instead GoTrue verifies then redirects to `${SITE_URL}/auth/update-password`,
+    where the client establishes the session from the hash. All callback routing is still built
+    exclusively from `SITE_URL` (server-side, in the actions).
+  * **Custom removal email via nodemailer**, not GoTrue — the removal notice is not an auth template,
+    so the Host sends it directly over the same SMTP relay (SMTP_* also present in `jarvis-app`).
+  * **`sendPasswordReset` lives in the admin actions module** (imported by the public forgot-password
+    page). It is a `'use server'` export that does not call `requireAdmin`; co-locating it avoids a new
+    actions file. Server-only imports in that module are not bundled into the client.
+  * **SMTP left unconfigured locally** (empty `SMTP_*`) — invites/resets/removals are ready but require
+    the user to add real Resend credentials and `docker compose up -d auth`; the deterministic layers
+    (guards, roster, health, RBAC writes) are verified above without live email.
+
+### Checkpoint 13 (follow-up): Switch transactional email to Resend
+* **What changed:** Swapped the transactional email provider from SMTP2GO to **Resend** (`smtp.resend.com`,
+  port 587 / 465) for its free tier and developer experience. This is the **basic SMTP relay swap only** —
+  the Resend Node SDK / React Email component integration is deferred to a later task.
+* **Details:**
+  * `supabase/.env.example` + `jarvis-app/.env.example` + `jarvis-app/.env.local` — updated the `SMTP_*`
+    block and comments: `SMTP_HOST=smtp.resend.com`, `SMTP_USER=resend` (Resend's fixed SMTP username),
+    `SMTP_PASS=<Resend API key>`. Ports 587 (STARTTLS) / 465 (implicit TLS).
+  * `getting-started.md` — rewrote §2.6 ("Configure Resend for invites & resets"): create a free
+    account at resend.com, generate an API key, verify a sending domain. Updated the heading-derived
+    anchor (`#26-...-configure-resend-...`) and all internal links to it (§3.1 env list, §7 admin note).
+  * Comments updated in `supabase/docker-compose.yml`, `jarvis-app/lib/email/smtp.ts`,
+    `jarvis-app/app/(admin)/admin/actions.ts`, and `docs/supabase-description.md`.
+  * **No code-logic change** — GoTrue (`GOTRUE_SMTP_*`) and nodemailer already read the relay entirely
+    from environment variables; config remains strictly env-driven. A repo-wide scan confirms **zero**
+    remaining SMTP2GO / SendPulse / Brevo references.
+
+### Checkpoint 14: Zero-Email pivot — out-of-band provisioning (rip out SMTP)
+* **Architectural pivot:** Jarvis is now an **air-gapped, Zero-Email** deployment. **All** transactional
+  email (SMTP / GoTrue mailer / Resend / nodemailer) has been removed. Admins provision users and reset
+  passwords **out-of-band**: each action mints a **one-time temporary password** shown to the admin once,
+  shared over a secure channel (e.g. Slack). With `GOTRUE_MAILER_AUTOCONFIRM=true`, no SMTP server is
+  required. Rationale: air-gapped/enterprise environments where outbound email is unavailable or
+  undesirable, and where credential handoff is already a controlled human process.
+* **1 — Rip out email infrastructure:**
+  * `supabase/docker-compose.yml` — removed all `GOTRUE_SMTP_*`, `GOTRUE_SMTP_SENDER_NAME`, and
+    `GOTRUE_MAILER_URLPATHS_*`; kept `GOTRUE_SITE_URL` + `GOTRUE_MAILER_AUTOCONFIRM=true` with an
+    explanatory comment.
+  * Env files — removed the `SMTP_*` blocks and unused `ORGANIZATION_NAME` from
+    `jarvis-app/.env.example` + `.env.local` and `supabase/.env.example` + `.env`; dropped `SITE_URL`
+    from the Host env (the app no longer builds callback links). Replaced with a "Zero-Email" note.
+  * Dependencies — removed `resend` from `jarvis-app/package.json` (and lockfile); the earlier
+    `nodemailer` transport (`lib/email/smtp.ts`) and its `sendRemovalEmail` were already gone. No email
+    libraries remain.
+* **2 — Database (`supabase/migrations/0005_requires_password_change.sql`):** idempotent `DO` block adds
+  `public.users.requires_password_change boolean NOT NULL DEFAULT true`, then backfills **existing** users
+  to `false` (they keep their passwords; only newly provisioned/reset accounts are forced). Regenerated
+  `jarvis-app/supabase-types.ts` (re-encoded UTF-8, no BOM).
+* **3 — Create User (replaces Invite):** `actions.ts` `createUser` uses
+  `admin.auth.admin.createUser({ email, password: tempPassword, email_confirm: true, app_metadata: { requires_password_change: true } })`,
+  then sets the DB flag. `generateTempPassword()` = `randomBytes(18).base64url + 'aA1!'`. The roster
+  (`users-roster.tsx`) renames Invite→**Create user** and shows the new `TempPasswordDialog`
+  (`temp-password-dialog.tsx`) — a copy-to-clipboard, shown-once modal. `removeUser` no longer emails.
+* **4 — Reset Password (per-user detail page):** `actions.ts` `resetUserPassword` calls
+  `admin.auth.admin.updateUserById(userId, { password: tempPassword, app_metadata: { requires_password_change: true } })`
+  + sets the DB flag. New client component `users/[id]/reset-password.tsx` (JS-confirm + `TempPasswordDialog`)
+  is mounted on the per-user page (per the user's decision to place it on the detail page, not the roster row).
+* **5 — Forced password-change guard:**
+  * New `app/(auth)/update-password/page.tsx` — **session-based** (no hash tokens): `completePasswordChange`
+    updates the password with the user's **own** session, clears the flag in the DB **and** `app_metadata`,
+    then `refreshSession()`; client routes to `/chat`.
+  * `proxy.ts` — reads `app_metadata.requires_password_change` from the verified JWT claims (no DB call at
+    `aal1`, which the `require_aal2` RLS policy would block) and force-redirects such users to
+    `/update-password`, blocking **both** chat and MFA enrollment until done. `PUBLIC_PATHS` updated
+    (`/forgot-password`, removed `/auth`).
+  * `lib/auth/guards.ts` — `requireAal2` gained a defense-in-depth `requires_password_change` check.
+  * Once the flag clears, users fall through to the existing `requireAal2` guard → TOTP enrollment/challenge.
+  * `login/page.tsx` — routes temp-password users straight to `/update-password` (proxy enforces it too).
+  * Deleted the obsolete email-callback route `app/(auth)/auth/update-password/`.
+* **6 — Forgot password (Option B, admin-driven):** `app/(auth)/forgot-password/page.tsx` is now a static
+  informational page directing users to contact an admin for a reset (no self-service, no reading GoTrue's
+  internal TOTP secret). The login page's "Forgot password?" link points here.
+* **Docs:** `getting-started.md` (§2.6 rewritten to "out-of-band / Zero-Email", §3.1 env list trimmed, §7
+  admin walkthrough updated), `docs/supabase-description.md` (auth §4 + `public.users` schema), and
+  `docs/jarvis-app-description.md` (file tree, proxy note, admin plan §8) all updated; all SMTP/Resend/
+  invite/`/auth/update-password` references removed.
+* **Verified:** `pnpm build` compiled all routes incl. `/update-password` + `/forgot-password` (old
+  `/auth/update-password` gone); `tsc` clean; `pnpm lint` → 0 errors (only pre-existing `markdown.tsx`
+  warnings); `docker compose -f supabase/docker-compose.yml config` valid; migration 0005 applied to
+  `jarvis-db` (`DO`), `requires_password_change` present in regenerated types.
+* **Design notes:** Reset **strips** the user's enrolled TOTP factor(s) via `admin.mfa.deleteFactor`, so a
+  reset user restarts exactly like a newly created one — both land on `/mfa/enroll` after setting their
+  password. This is **required**, not just tidiness: GoTrue refuses a password change at `aal1` when a
+  verified factor exists (*"AAL2 session is required to update email or password when MFA is enabled"*),
+  and the forced-change guard runs *before* the MFA challenge — leaving the factor in place deadlocks
+  `/update-password`. An admin who forgets their **own** password recovers via manual DB alteration (set
+  `requires_password_change=true`, delete their `auth.mfa_factors` row, reset the password via Studio),
+  then flows through set-password + re-enroll like a new user.
+* **Manual E2E test (verified in-browser):** created a throwaway `testuser@jarvis.local` via the admin API
+  (mirroring `createUser`); temp-password login → forced `/update-password` → set password → `/mfa/enroll`
+  (TOTP generated from the plaintext `auth.mfa_factors.secret`) → `/chat`; DB confirmed `requires_password_change`
+  cleared in **both** the column and `app_metadata`. Then simulated a reset (new temp password + flag +
+  factor delete) → re-login forced `/update-password` → set password → `/mfa/enroll` (re-enroll) → `/chat`.
+  Forgot-password page renders the admin-contact guidance. Found & fixed the aal2 deadlock above during this test.
+* **Follow-up fix — `0006_users_auth_fk_cascade.sql`:** manual testing also surfaced a **pre-existing** defect
+  unrelated to Zero-Email: `public.users.id REFERENCES auth.users` (from `0001`) had no `ON DELETE` action, so
+  the admin **Remove user** action (`admin.deleteUser` → GoTrue hard-deletes `auth.users`) failed with a FK
+  violation (`users_id_fkey ... is still referenced`). Migration 0006 (idempotent DO-block) recreates the FK
+  with `ON DELETE CASCADE` so deleting the auth identity cascades to `public.users` (and onward to
+  `public.user_tool_access`, already cascading). Verified: create-then-delete via the admin API now removes
+  both rows with no error.
+* **Follow-up doc — admin lockout recovery runbook:** documented the last-admin escape hatch for when an
+  admin forgets their password / loses their authenticator and no other admin can reset them. Added
+  [getting-started.md](../getting-started.md) §2.7 "Admin lockout recovery (manual DB reset)" — a
+  superuser SQL DO-block that mirrors the app's Reset password action (new bcrypt temp password via
+  `extensions.crypt(..., gen_salt('bf'))`, strip `auth.mfa_factors` + `auth.mfa_challenges`, delete
+  `auth.sessions`, and raise `requires_password_change` in both the `raw_app_meta_data` claim and the
+  `public.users` column). The [forgot-password page](../jarvis-app/app/(auth)/forgot-password/page.tsx)
+  now points admins at that runbook. **Verified end-to-end** against the live `admin@jarvis.local`
+  (had a verified TOTP factor + 2 sessions): ran the block → DB showed claim `true`, 0 factors, 0
+  sessions, `public.users.requires_password_change = true` (role `admin` preserved); then drove the
+  browser: temp-password login → forced `/update-password` → set new password → `/mfa/enroll` →
+  TOTP → `/chat` with the **Admin** link present; final DB state = claim `false`, 1 verified factor,
+  role `admin`.
+* **Follow-up feature — self vs. other password control on the per-user page:** the per-user admin
+  page now branches on whether you're viewing your **own** account. A new `changeOwnPassword` server
+  action (in [actions.ts](../jarvis-app/app/(admin)/admin/actions.ts)) lets an admin **simply change
+  their own password** — it runs through the caller's OWN `aal2` session (`supabase.auth.updateUser`),
+  so GoTrue allows it even with MFA enabled, and it issues **no** temp password, does **no** MFA
+  reset, and sets **no** forced-change flag. The page
+  ([users/[id]/page.tsx](<../jarvis-app/app/(admin)/admin/users/[id]/page.tsx>)) compares
+  `requireAdmin().userId` to the viewed row and renders either `ChangeOwnPasswordControl` (self) or the
+  existing `ResetPasswordControl` (other → one-time temp password shown once, factor stripped, forced
+  re-onboarding). Also fixed a UX bug in `ResetPasswordControl`: re-clicking **Reset password** briefly
+  flashed the *previous* temp password (the dialog re-showed stale `useActionState` state before the
+  new result arrived) — gated the dialog on `!pending` so it stays hidden until the fresh password is
+  ready. Also pointed locked-out admins at the §2.7 runbook from the forgot-password page. **Verified
+  end-to-end** in the browser: self-change succeeded with the admin staying signed in (DB flag stayed
+  `false`, factor untouched); resetting another user (`bob@jarvis.local`) showed a one-time password,
+  the button reappeared after Done/refresh, and each subsequent click produced a distinct password
+  (`m245…`, `zE7Y…`, `Kr-Y…`) with no stale flash after the fix.
+* **Follow-up feature — Web Search enabled by default for all users (`0007_default_tool_access.sql`):**
+  the RBAC model is a pure grant table (`public.user_tool_access`, presence == access, default deny).
+  To make Web Search on-by-default without inverting that model, migration 0007 adds a per-tool
+  `default_access boolean` flag, sets it `true` for `Web Search`, extends the `handle_new_user` trigger
+  to auto-grant active default-access tools to every newly provisioned user (via a new
+  `grant_default_tools_to_user(uuid)` SECURITY DEFINER function), and **backfills** all existing users.
+  Because a grant is issued only once (at creation / backfill), an admin revoking a user's Web Search
+  grant in the dashboard sticks — **enabled by default, unless explicitly disabled**. The `authorize.ts`
+  gate is unchanged (still fail-closed / empty-on-error). Regenerated `supabase-types.ts` (new
+  `default_access` column). **Verified:** flag shows `Web Search | default_access=t`; a throwaway
+  non-admin (`carol@jarvis.local`) created via the admin API was auto-granted exactly `Web Search`
+  through the trigger; existing `admin@jarvis.local` already had it. `tsc` + `eslint` clean.

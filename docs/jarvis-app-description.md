@@ -123,6 +123,8 @@ jarvis-app/
 ├── app/
 │   ├── (auth)/                     # Public auth routes (no session required)
 │   │   ├── login/page.tsx
+│   │   ├── forgot-password/page.tsx # Guidance: contact an admin (Zero-Email, no self-service)
+│   │   ├── update-password/page.tsx # Forced set-password for temp-password users (session-based)
 │   │   ├── mfa/page.tsx            # TOTP challenge (aal1 → aal2 step-up)
 │   │   └── mfa/enroll/page.tsx     # Mandatory TOTP enrollment for new users
 │   ├── (app)/                      # Protected app shell (requires aal2 session)
@@ -130,9 +132,14 @@ jarvis-app/
 │   │   └── layout.tsx              # Guards session + MFA, renders nav
 │   ├── (admin)/                    # Admin-only area (role = 'admin' + aal2)
 │   │   └── admin/
-│   │       ├── users/page.tsx
-│   │       └── tools/page.tsx      # Binary RBAC toggles + MCP registry
+│   │       ├── page.tsx            # Dashboard landing (Users + Tools cards)
+│   │       ├── actions.ts          # Server actions (role, create, remove, reset, tool access)
+│   │       ├── temp-password-dialog.tsx # One-time temp-password reveal modal (copy-to-clipboard)
+│   │       ├── users/page.tsx      # Roster: create user, promote/demote, remove
+│   │       ├── users/[id]/page.tsx # Per-user tool matrix + reset-password action (+ live health)
+│   │       └── tools/page.tsx      # MCP registry + real-time Online/Offline health
 │   ├── api/
+│   │   ├── admin/health/route.ts   # Admin-only live MCP health ping (polled by dashboard)
 │   │   └── chat/route.ts           # streamText handler: auth+RBAC gate → LLM → MCP tools
 │   ├── layout.tsx
 │   └── globals.css
@@ -257,8 +264,9 @@ For Phase 1:
 
 ### 5.5 Binary RBAC model — verdict: correct, enforced in depth
 
-- **Principle of least privilege:** zero tools by default; an admin must explicitly toggle a tool ON
-  in `user_tool_access`.
+- **Principle of least privilege:** tools are opt-in per user via `user_tool_access`, with one
+  exception — tools flagged `default_access` (currently **Web Search**) are auto-granted to every
+  user at creation and may be explicitly revoked by an admin (enabled by default, unless disabled).
 - **Defense in depth (two independent checks):**
   1. **App layer:** the `/api/chat` handler resolves authorized `tool_id`s and only connects/exposes
      those servers (fail-closed if the check errors).
@@ -395,8 +403,9 @@ Uses Supabase GoTrue (self-hosted) + `@supabase/ssr`. MFA is **mandatory for all
 
 1. **SSR clients:** browser client (anon key), per-request server client (cookie-bound), and a
    server-only **service-role** client for privileged writes.
-2. **Session refresh proxy:** `middleware.ts` calls `getClaims()` to refresh tokens and gate routes;
-   never trust `getSession()` for authorization.
+2. **Session refresh proxy:** `proxy.ts` calls `getClaims()` to refresh tokens and gate routes;
+   never trust `getSession()` for authorization. It also force-redirects users whose
+   `app_metadata.requires_password_change` is `true` to `/update-password`.
 3. **Sign-in (aal1):** email + password via GoTrue.
 4. **Mandatory TOTP enrollment:** if a signed-in user has **no verified TOTP factor**, force-redirect
    to `/mfa/enroll` (`mfa.enroll` → show QR/secret → `mfa.challenge` + `mfa.verify`). No app access
@@ -421,14 +430,30 @@ Uses Supabase GoTrue (self-hosted) + `@supabase/ssr`. MFA is **mandatory for all
 1. **Roles:** `public.users.role ∈ {admin, user}`. **First admin (Q10):** created by **manual
    promotion in Supabase Studio** — the first user signs up as `user`, then the environment owner
    edits their `role` to `admin` in the `users` table. No seeding code.
-2. **Admin UI (`/admin`):** admin-only (verified `role='admin'` + `aal2`).
-   - **Users page:** list users, view enrolled factors, set role, deactivate.
-   - **Tools page:** manage the MCP registry (`public.tools`) and **toggle per-user access**
-     (`user_tool_access`) — the binary RBAC switch.
+2. **Admin UI (`/admin`):** admin-only (verified `role='admin'` + `aal2`). A dashboard landing with
+   two polished menus:
+   - **Users page:** roster of all identities (service-role read) with quick actions — **create user**
+     (`auth.admin.createUser` with `email_confirm: true` → shows a **one-time temporary password**),
+     **promote/demote** role (self-demotion lockout guard), and **remove** (`deleteUser`). Clicking a
+     row opens a **per-user tool matrix** (`/admin/users/[id]`) that also has a **reset-password**
+     action (`auth.admin.updateUserById` → fresh temporary password).
+   - **Tools page:** the MCP registry (`public.tools`) with **real-time Online/Offline** health
+     pinging (backend polls each container's `MCP_HEALTH_PATH`, default `/healthz`, via
+     `/api/admin/health`) and a per-server **activate/deactivate** kill switch that flips `is_active`
+     only — it never deletes per-user grants.
+   - **Per-user access:** the binary RBAC switch (`user_tool_access`) lives on the user detail page.
 3. **Enforcement:** all admin mutations run server-side via the service-role client behind an
-   authorization guard; the client UI never holds the service-role key.
+   authorization guard (`requireAdmin`); the client UI never holds the service-role key.
 4. **Runtime authorization:** `lib/mcp/authorize.ts` resolves the caller's authorized `tool_id`s and
    is the single choke point used by `/api/chat` before any MCP client is created.
+5. **Forced-password + MFA guardrail (Zero-Email):** users created or reset by an admin get
+   `requires_password_change = true` (in `public.users` and mirrored into JWT `app_metadata`). The
+   proxy force-redirects them to `/update-password`; after they set their own password the flag is
+   cleared and they fall through to mandatory TOTP enrollment/challenge (`requireAal2`) before any
+   chat access, starting with the **default-access** tools only (Web Search is granted to everyone;
+   all other tools are opt-in). `/forgot-password` is purely
+   informational — it directs users to an admin.
+6. **All config is env-driven** — `MCP_HEALTH_PATH` and Supabase URLs/keys are never hard-coded.
 
 ---
 

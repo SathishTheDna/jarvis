@@ -83,10 +83,11 @@ The central DB holds exactly three application tables (plus GoTrue's `auth.*`). 
 Mirror of `auth.users` with Jarvis role + MFA flag.
 ```sql
 CREATE TABLE public.users (
-  id uuid REFERENCES auth.users NOT NULL PRIMARY KEY,
+  id uuid REFERENCES auth.users ON DELETE CASCADE NOT NULL PRIMARY KEY,
   email text UNIQUE NOT NULL,
   role text DEFAULT 'user' CHECK (role IN ('admin', 'user')),
   mfa_enabled boolean DEFAULT true,
+  requires_password_change boolean NOT NULL DEFAULT true, -- forces /update-password on first sign-in
   created_at timestamptz DEFAULT now()
 );
 ```
@@ -101,6 +102,7 @@ CREATE TABLE public.tools (
   endpoint_url text NOT NULL,         -- internal Docker URL, e.g. http://mcp-websearch:3010/mcp
   root_folder_path text NOT NULL,     -- filesystem root, or a sentinel like 'web://searxng'
   is_active boolean DEFAULT true,
+  default_access boolean NOT NULL DEFAULT false, -- auto-granted to every user (e.g. Web Search)
   description text                    -- data manifest: when the LLM should use this server
 );
 ```
@@ -131,6 +133,13 @@ CREATE TABLE public.user_tool_access (
     user-facing table, so nothing is readable at `aal1`.
 - **Short-lived sessions (Q6):** GoTrue `JWT_EXPIRY = 3600` (1 h) access tokens + **refresh-token
   rotation with reuse detection**. The Host middleware silently refreshes via `getClaims()`.
+- **Zero-Email provisioning:** there is **no SMTP relay** and **no transactional email**. GoTrue runs
+  with `GOTRUE_MAILER_AUTOCONFIRM=true`, so accounts are confirmed on creation. Admins create users
+  and reset passwords out-of-band via the Supabase Admin API (`auth.admin.createUser` /
+  `auth.admin.updateUserById` with `email_confirm: true`), each yielding a **one-time temporary
+  password** shared over a secure channel. A `public.users.requires_password_change` flag (mirrored
+  into JWT `app_metadata`) forces such users to `/update-password` and then through mandatory TOTP
+  (`aal2`) before any access.
 - **Client rules:** use `@supabase/ssr`; authorize with `getClaims()`, **never** `getSession()`.
 
 ### 4.1 Client tiers in the Host
@@ -203,6 +212,12 @@ admin exists. The bootstrap sequence:
    user access to all **default** tools (web-search is flagged default) by inserting into
    `public.user_tool_access`. This makes web search available immediately once the first user is
    promoted to `admin`, with no manual toggling.
+3. **Default-on tools for everyone (`0007`).** Web Search is flagged `default_access = true`. Every
+   **new** user is auto-granted the active default-access tools by the `handle_new_user` trigger (via
+   `grant_default_tools_to_user(uuid)`), and `0007` backfilled all existing users. An admin can still
+   revoke a user's Web Search grant in the dashboard; because the grant is only ever issued once (at
+   creation / backfill), a revoked user stays revoked — i.e. **enabled by default, unless explicitly
+   disabled**.
 
 ```sql
 -- Idempotent grant of default tools to all admins (run after admin promotion).
@@ -215,8 +230,8 @@ WHERE u.role = 'admin'
 ON CONFLICT DO NOTHING;
 ```
 
-Non-admin users still get **zero** tools by default (least privilege); an admin toggles access per
-user in the dashboard.
+Non-admin users are granted the **default-access** tools (currently Web Search) at creation; all
+other tools remain opt-in (least privilege) and an admin toggles them per user in the dashboard.
 
 ---
 

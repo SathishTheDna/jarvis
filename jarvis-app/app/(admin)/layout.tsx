@@ -30,6 +30,9 @@ export default async function AdminLayout({
           <Link href="/chat" className="font-semibold">
             Jarvis
           </Link>
+          <Link href="/admin" className="text-muted-foreground hover:text-foreground">
+            Dashboard
+          </Link>
           <Link href="/admin/users" className="text-muted-foreground hover:text-foreground">
             Users
           </Link>

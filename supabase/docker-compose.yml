@@ -80,6 +80,12 @@ services:
       GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
       GOTRUE_SMS_AUTOCONFIRM: "true"
 
+      # Transactional email is intentionally DISABLED (Zero-Email / air-gapped
+      # out-of-band provisioning). Admins create/reset accounts with a temporary
+      # password shared out-of-band; GoTrue never sends invites, resets, or
+      # notices. With GOTRUE_MAILER_AUTOCONFIRM=true above, no SMTP server is
+      # required and no external mail dependency exists.
+
       # Mandatory TOTP MFA (aal2). Phone MFA stays disabled.
       GOTRUE_MFA_ENABLED: ${GOTRUE_MFA_ENABLED}
       GOTRUE_MFA_TOTP_ENROLL_ENABLED: ${GOTRUE_MFA_TOTP_ENROLL_ENABLED}

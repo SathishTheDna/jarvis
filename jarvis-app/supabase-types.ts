@@ -1,4 +1,4 @@
-﻿export type Json =
+export type Json =
   | string
   | number
   | boolean
@@ -11,6 +11,7 @@ export type Database = {
     Tables: {
       tools: {
         Row: {
+          default_access: boolean
           description: string | null
           endpoint_url: string
           id: string
@@ -19,6 +20,7 @@ export type Database = {
           root_folder_path: string
         }
         Insert: {
+          default_access?: boolean
           description?: string | null
           endpoint_url: string
           id?: string
@@ -27,6 +29,7 @@ export type Database = {
           root_folder_path: string
         }
         Update: {
+          default_access?: boolean
           description?: string | null
           endpoint_url?: string
           id?: string
@@ -72,6 +75,7 @@ export type Database = {
           email: string
           id: string
           mfa_enabled: boolean | null
+          requires_password_change: boolean
           role: string | null
         }
         Insert: {
@@ -79,6 +83,7 @@ export type Database = {
           email: string
           id: string
           mfa_enabled?: boolean | null
+          requires_password_change?: boolean
           role?: string | null
         }
         Update: {
@@ -86,6 +91,7 @@ export type Database = {
           email?: string
           id?: string
           mfa_enabled?: boolean | null
+          requires_password_change?: boolean
           role?: string | null
         }
         Relationships: []
@@ -96,6 +102,10 @@ export type Database = {
     }
     Functions: {
       grant_default_tools_to_admins: { Args: never; Returns: undefined }
+      grant_default_tools_to_user: {
+        Args: { p_user_id: string }
+        Returns: undefined
+      }
     }
     Enums: {
       [_ in never]: never

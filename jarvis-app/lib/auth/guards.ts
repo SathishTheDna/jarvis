@@ -34,6 +34,16 @@ export async function requireAal2() {
     redirect('/login')
   }
 
+  // A pending forced password change takes precedence over the MFA step-up: the
+  // user must set their own password before enrolling/challenging TOTP. (The
+  // proxy enforces this globally; this is defense-in-depth for the app area.)
+  const appMetadata = claimsData.claims.app_metadata as
+    | { requires_password_change?: boolean }
+    | undefined
+  if (appMetadata?.requires_password_change === true) {
+    redirect('/update-password')
+  }
+
   // Pass the verified token so AAL resolves factors via `getUser(jwt)` (Auth
   // server) instead of the insecure `getSession().user` fallback.
   const { data: aal, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token)
@@ -115,4 +125,37 @@ export async function requireAdmin() {
   }
 
   return { supabase, claims, userId }
+}
+
+/**
+ * Non-redirecting admin check for API route handlers. Like {@link verifyAal2}
+ * but additionally requires `role='admin'`. Fail-closed: any missing session,
+ * error, sub-`aal2` level, or non-admin role yields `{ ok: false }` so the
+ * route can answer with a proper HTTP status instead of a redirect.
+ */
+export async function verifyAdmin(): Promise<
+  | { ok: true; supabase: Awaited<ReturnType<typeof createClient>>; userId: string }
+  | { ok: false }
+> {
+  const result = await verifyAal2()
+  if (!result.ok) {
+    return { ok: false }
+  }
+
+  const userId = typeof result.claims.sub === 'string' ? result.claims.sub : ''
+  if (!userId) {
+    return { ok: false }
+  }
+
+  const { data, error } = await result.supabase
+    .from('users')
+    .select('role')
+    .eq('id', userId)
+    .single()
+
+  if (error || data?.role !== 'admin') {
+    return { ok: false }
+  }
+
+  return { ok: true, supabase: result.supabase, userId }
 }
