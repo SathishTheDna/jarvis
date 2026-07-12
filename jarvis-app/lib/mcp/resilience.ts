@@ -17,6 +17,24 @@ export type ToolUnavailable = {
   status: 'unavailable'
   tool: string
   reason: UnavailableReason
+  /**
+   * Human-readable sentence the model can relay to the user verbatim. Kept
+   * alongside the machine `reason` so the LLM apologizes naturally without
+   * having to interpret an error code.
+   */
+  message: string
+}
+
+/** Map a failure reason to a plain-language sentence for the model to relay. */
+function reasonMessage(tool: string, reason: UnavailableReason): string {
+  switch (reason) {
+    case 'offline':
+      return `The "${tool}" server is currently offline or unreachable.`
+    case 'timeout':
+      return `The "${tool}" server took too long to respond and the request was aborted.`
+    default:
+      return `The "${tool}" server returned an unexpected error.`
+  }
 }
 
 /** Default per-call budget; overridable via `MCP_TOOL_TIMEOUT_MS`. */
@@ -104,7 +122,7 @@ export async function wrap<T>(
     // Observability: log the offline/timeout event server-side for the audit
     // trail without leaking internals to the client (§12.1).
     console.error(`[mcp] tool "${tool}" unavailable (${reason})`, error)
-    return { status: 'unavailable', tool, reason }
+    return { status: 'unavailable', tool, reason, message: reasonMessage(tool, reason) }
   } finally {
     if (timer) {
       clearTimeout(timer)

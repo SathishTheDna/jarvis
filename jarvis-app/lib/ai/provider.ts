@@ -37,6 +37,13 @@ export function chatModel() {
   // would store request data — a fail-closed posture for a sovereign assistant.
   return getProvider().chat(requireEnv('CHAT_MODEL_ID'), {
     provider: { zdr: true, data_collection: 'deny' },
+    // Ask OpenRouter to stream reasoning/thinking tokens (for reasoning-capable
+    // models like the default google/gemini-3-flash-preview) so the Host can
+    // surface them live in a collapsible panel — without this the reasoning
+    // phase is silent and the answer only appears once thinking is done. Sent
+    // via `extraBody` so we request the minimal `{ enabled: true }` form without
+    // pinning a reasoning-token budget.
+    extraBody: { reasoning: { enabled: true } },
   })
 }
 

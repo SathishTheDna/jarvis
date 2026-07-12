@@ -674,3 +674,83 @@
     `127.0.0.1` only (never LAN/public) and the repo tests reach them over localhost, so the ports
     were kept to preserve the documented verify path; tightening to compose-network-only is a safe,
     optional follow-up with no code impact.
+
+### Checkpoint 12 (follow-up): Chat error-handling hardening
+* **Trigger.** Disabling a user's only MCP tool (Web Search) and then asking Jarvis to search threw
+  `AI_NoSuchToolError: Model tried to call unavailable tool 'search_web'. No tools are available.`
+  and the chat UI never updated. Root cause: the system prompt *always* told the model to call
+  `search_web` / `fetch_page_content`, so with a zero-tool surface the model still emitted a tool
+  call the SDK could not resolve, and the client only rendered a hardcoded generic error string.
+* **What was mitigated (per the graceful-error-handling checklist):**
+  * **Fail-soft MCP tool calls (container crashes) — checklist #1.** Already enforced by
+    `lib/mcp/resilience.ts` `wrap()`: `ECONNREFUSED`/`ECONNRESET`/`ENOTFOUND`/`fetch failed` etc. are
+    caught and returned as a structured `{ status: 'unavailable', tool, reason }` the model reads
+    instead of a throw. **Enriched** the payload with a human-readable `message`
+    (e.g. *"The \"search_web\" server is currently offline or unreachable."*) so the LLM can apologize
+    verbatim without decoding a machine `reason`.
+  * **Strict tool timeouts (hanging servers) — checklist #2.** Already enforced: `wrap()` races each
+    call against an `AbortController` timeout (`MCP_TOOL_TIMEOUT_MS`, default 10 s), aborts the
+    in-flight call, and returns `reason: 'timeout'`. Unit test *"wrap() aborts the wrapped call on
+    timeout"* covers it.
+  * **OpenRouter API errors (rate limits & ZDR) — checklist #3.** `app/api/chat/route.ts` gained
+    `toFriendlyMessage(error)`, which maps upstream failures to plain-language sentences: **429 /
+    "rate limit"** → *"rate-limited … wait a moment"*; **500/502/503 / "overloaded"** → *"temporarily
+    overloaded"*; **404 / "no endpoints" / ZDR routing failure** → *"No privacy-compliant AI endpoint
+    is available …"*. `toUIMessageStreamResponse({ onError })` now returns this friendly string
+    (still logging the raw error server-side only — no stack traces to the client, §12), and
+    `app/(app)/chat/page.tsx` now renders `error.message` instead of a fixed generic line, so the toast
+    is human-readable.
+  * **Zod schema validation failures — checklist #4.** Added `repairToolCall` (via
+    `makeRepairToolCall`) to `streamText`. On `InvalidToolInputError` it calls `generateObject` against
+    the tool's own JSON Schema to re-derive valid arguments and lets the model autonomously retry
+    within the existing `stopWhen: stepCountIs(5)` loop; on `NoSuchToolError` (a tool the user is no
+    longer authorized for) it returns `null`, so the SDK surfaces the error to the model as a
+    `tool-error` **result** rather than crashing the stream. Repair is best-effort — if the fixer model
+    itself fails it falls back to surfacing the original validation error.
+  * **Root fix for the reported crash — conditional system prompt.** The prompt was split into
+    `BASE_SYSTEM_PROMPT` + a turn-specific addendum: `WEB_SEARCH_GUIDANCE` only when the user actually
+    has tools this turn, and `NO_TOOLS_GUIDANCE` ("You have NO external tools available this turn … do
+    NOT attempt to call any tool …") when the surface is empty. The model is therefore never told to
+    call a tool it does not have, which is what removes the `AI_NoSuchToolError` at the source.
+  * **Resource cleanup on stream interruptions — checklist #5.** `streamText` now receives
+    `abortSignal: req.signal` so a closed browser tab aborts generation promptly, and an `onAbort`
+    callback closes the MCP transports alongside the existing `onFinish` / `onError` paths.
+    `toolBundle.close()` is idempotent (guarded flag + `Promise.allSettled`), so overlapping callbacks
+    never double-close and no MCP connection is leaked.
+* **Verified:** `pnpm exec tsc --noEmit` clean; `pnpm lint` exit 0 (only pre-existing `markdown.tsx`
+  `node` warnings); `pnpm build` succeeds (all routes compile, `/api/chat` dynamic); `pnpm run
+  test:mcp` → **ALL MCP-INFRA ASSERTIONS PASSED** (resilience classification incl. offline/timeout/
+  abort still green after adding the `message` field).
+
+### Checkpoint 12 (follow-up 2): Live streaming + reasoning ("thoughts") panel
+* **Problem.** The chat model (default `google/gemini-3-flash-preview`) is reasoning-capable: a
+  chunk of the generation is reasoning tokens. Those tokens were sent to the client (`sendReasoning`
+  defaults to `true`) but the UI only rendered `text` parts, so the user stared at a blank screen
+  through the reasoning phase and then the answer appeared "all at once" — reading as *no
+  streaming*.
+* **What was built:**
+  * **Reasoning is requested from OpenRouter.** `lib/ai/provider.ts` `chatModel()` now sends
+    `extraBody: { reasoning: { enabled: true } }`. `extraBody` is used (rather than the typed
+    `reasoning` field) because the provider's TS type forces `effort`/`max_tokens`, whereas the
+    minimal `{ enabled: true }` form requests reasoning **without** pinning a thinking-token budget.
+  * **Reasoning is streamed to the UI.** `app/api/chat/route.ts` `toUIMessageStreamResponse({
+    sendReasoning: true })` (explicit) keeps the reasoning parts flowing to the client.
+  * **Smooth typewriter streaming.** Added `experimental_transform: smoothStream({ chunking: 'word'
+    })` to `streamText`. The upstream endpoint delivered reasoning in a few coarse chunks (probe: one
+    190-char reasoning delta); `smoothStream` re-chunks **both text and reasoning** word-by-word (~10 ms
+    cadence) so the answer and the thoughts render as a steady live stream instead of popping in.
+  * **Gemini-style foldable "thoughts" bar.** `app/(app)/chat/page.tsx` adds a `ReasoningPanel`
+    (lucide `Sparkles` + `ChevronDown`) above each assistant turn. It **auto-expands while the model is
+    actively reasoning** (`state === 'streaming'` → shows the thoughts streaming in with a pulsing
+    icon + "Thinking…") and **auto-collapses to "Show thinking" once done**, while still being
+    user-toggleable (`open = userToggled ?? streaming`). Reasoning text is collected via a new
+    `reasoningOf(message)` helper; the answer bubble is hidden while a turn is still only thinking, and
+    a small three-dot bounce indicator covers the brief pre-first-token gap.
+* **Verified:** `pnpm exec tsc --noEmit` clean; `pnpm build` succeeds. A throwaway server-side probe
+  (`streamText` + the real provider, run under `--conditions=react-server`, then deleted) confirmed the
+  live behaviour: with `smoothStream` the model emitted **48 reasoning deltas + 17 text deltas**,
+  reasoning streamed **before** the answer (first reasoning ≈1.7 s, first text ≈2.5 s) — i.e. thoughts
+  now stream into the collapsible panel and the answer types out smoothly.
+* **Deviations:** none — additive UI + streaming config; no DB, API-contract, or auth change. The
+  Copy button still copies only the answer text (`textOf`), never the reasoning.
+* **Deviations:** none — the changes are additive guardrails; no public API or DB change.

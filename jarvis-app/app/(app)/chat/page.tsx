@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, type UIMessage } from 'ai'
-import { Check, Copy, Pencil } from 'lucide-react'
+import { Check, ChevronDown, Copy, Pencil, Sparkles } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Markdown } from '@/components/markdown'
@@ -32,6 +32,51 @@ function textOf(message: UIMessage): string {
     .join('')
 }
 
+/** Collect the model's reasoning/thinking text and whether it is still streaming. */
+function reasoningOf(message: UIMessage): { text: string; streaming: boolean } {
+  let text = ''
+  let streaming = false
+  for (const part of message.parts) {
+    if (part.type === 'reasoning') {
+      text += part.text
+      if (part.state === 'streaming') streaming = true
+    }
+  }
+  return { text, streaming }
+}
+
+/**
+ * Gemini-style foldable "thoughts" bar. Auto-expands while the model is actively
+ * reasoning (so the thinking streams into view), then collapses once done — the
+ * user can still toggle it open/closed at any time.
+ */
+function ReasoningPanel({ text, streaming }: { text: string; streaming: boolean }) {
+  const [userToggled, setUserToggled] = useState<boolean | null>(null)
+  const open = userToggled ?? streaming
+
+  if (!text.trim() && !streaming) return null
+
+  return (
+    <div className="mb-1 w-full max-w-[85%]">
+      <button
+        type="button"
+        onClick={() => setUserToggled(!open)}
+        aria-expanded={open}
+        className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/60"
+      >
+        <Sparkles className={cn('size-3.5', streaming && 'animate-pulse')} />
+        <span>{streaming ? 'Thinking…' : 'Show thinking'}</span>
+        <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} />
+      </button>
+      {open ? (
+        <div className="mt-1 border-l-2 border-border pl-3 text-xs leading-relaxed text-muted-foreground">
+          <Markdown>{text || '…'}</Markdown>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /** Ghost "Copy" button with transient confirmation feedback. */
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -52,10 +97,9 @@ function CopyButton({ text }: { text: string }) {
       variant="ghost"
       size="xs"
       onClick={onCopy}
-      aria-label="Copy message"
+      aria-label={copied ? 'Copied' : 'Copy message'}
     >
       {copied ? <Check /> : <Copy />}
-      {copied ? 'Copied' : 'Copy'}
     </Button>
   )
 }
@@ -214,19 +258,46 @@ export default function ChatPage() {
               !isUser && isStreaming && message.id === lastMessageId
             )
 
+            const text = textOf(message)
+            const reasoning = isUser
+              ? { text: '', streaming: false }
+              : reasoningOf(message)
+            // While an assistant turn is still only "thinking", there is no answer
+            // text yet — don't render an empty bubble; the reasoning panel carries
+            // the live feedback instead.
+            const showBubble = isUser || text.length > 0
+
             return (
               <div
                 key={message.id}
                 className={cn('group flex flex-col', isUser ? 'items-end' : 'items-start')}
               >
-                <div
-                  className={cn(
-                    'max-w-[85%] rounded-lg px-3 py-2 text-sm',
-                    isUser ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground',
-                  )}
-                >
-                  <Markdown>{textOf(message)}</Markdown>
-                </div>
+                {!isUser ? (
+                  <ReasoningPanel text={reasoning.text} streaming={reasoning.streaming} />
+                ) : null}
+
+                {!isUser &&
+                !showBubble &&
+                reasoning.text.length === 0 &&
+                isStreaming &&
+                message.id === lastMessageId ? (
+                  <div className="flex items-center gap-1 rounded-lg bg-muted px-3 py-2 text-muted-foreground">
+                    <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.3s]" />
+                    <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.15s]" />
+                    <span className="size-1.5 animate-bounce rounded-full bg-current" />
+                  </div>
+                ) : null}
+
+                {showBubble ? (
+                  <div
+                    className={cn(
+                      'max-w-[85%] rounded-lg px-3 py-2 text-sm',
+                      isUser ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground',
+                    )}
+                  >
+                    <Markdown>{text}</Markdown>
+                  </div>
+                ) : null}
 
                 {showToolbar ? (
                   <div
@@ -245,7 +316,6 @@ export default function ChatPage() {
                         aria-label="Edit message"
                       >
                         <Pencil />
-                        Edit
                       </Button>
                     ) : null}
                   </div>
@@ -257,7 +327,9 @@ export default function ChatPage() {
 
         {error ? (
           <div className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            Something went wrong while contacting the model. Please try again.
+            {error.message?.trim()
+              ? error.message
+              : 'Something went wrong while contacting the model. Please try again.'}
           </div>
         ) : null}
       </div>
