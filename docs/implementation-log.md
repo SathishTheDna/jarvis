@@ -1228,3 +1228,69 @@
   throwaway Streamable-HTTP client (`@modelcontextprotocol/sdk`) discovered the single `search` tool and
   a `search("welcome getting started", top_k: 3)` call returned the ingested `welcome.txt` chunk with its
   full `kind: 'text'` metadata and a real cosine `score` (~0.24). `GET :3020/healthz` → `{"status":"ok"}`.
+
+### Checkpoint 19: Hardening, OWASP security review, connection test + docs
+
+* **What was built:**
+  * **Connection test** — [test/mcp-connection.test.mjs](../mcp-servers/file-knowledge/test/mcp-connection.test.mjs)
+    (mirrors the web-search suite), wired as `pnpm test`. Five assertions against the live server: the
+    MCP handshake exposes exactly the single `search` tool; `search` returns a well-formed
+    `{ results: [{ content, metadata: { kind, … }, score }] }` payload (empty is valid when the corpus
+    is empty / ingestion is keyless); `top_k` is bounded; an empty query is rejected by the schema
+    (structured error, not a crash); and a dead endpoint raises a **catchable** connection error (the
+    Host turns this into an injected "offline" status).
+  * **Graceful shutdown / PID 1** — the [Dockerfile](../mcp-servers/file-knowledge/Dockerfile) `CMD` now
+    runs **`node --import tsx src/index.ts`** directly instead of `pnpm start`. Neither the `pnpm`
+    wrapper nor the `tsx` CLI (which itself spawns a child node) sits in the signal path, so node
+    receives `SIGTERM` as its own signal and runs the existing `src/index.ts` handler (close watcher →
+    transports → DB pool → `exit 0`). The compose service adds **`init: true`** (tini as PID 1) to
+    forward the signal and reap children. Result: a Docker stop now completes in **~0.5 s** with a
+    logged `received SIGTERM, shutting down…`, instead of the previous 10 s wait for `SIGKILL`.
+  * **Container least-privilege** ([supabase/docker-compose.yml](../supabase/docker-compose.yml)):
+    `mcp-file-knowledge` gains `cap_drop: [ALL]` + `security_opt: [no-new-privileges:true]` (the Node
+    server needs no Linux capabilities); the `file-knowledge-files` web explorer (miniserve) gains
+    `read_only: true` (it only ever writes into the mounted `/data` volume), `cap_drop: [ALL]` and
+    `no-new-privileges:true`. Both remain **loopback-only**.
+* **OWASP Top-10 review (file-knowledge server):**
+  * **A01 Broken Access Control** — the server is bound to `127.0.0.1` only (never LAN/public) and
+    authorization is enforced at the Host via `public.tools` RBAC; File Knowledge is **admin-only by
+    default** (CP18, no `default_access`). Defense-in-depth: network isolation + Host grant check.
+  * **A02 Cryptographic Failures** — no secrets are logged; `OPENROUTER_API_KEY` and the DB password
+    arrive via env only; embeddings travel to OpenRouter over TLS.
+  * **A03 Injection** — every SQL statement is parameterized (`$1/$2`); the pgvector literal is built
+    **only** from validated numeric embeddings (length-checked to 3072, never a user string); the query
+    is embedded and bound, never concatenated; no shell/OS command is ever executed.
+  * **A04 Insecure Design** — corpus isolated in a dedicated pgvector DB; a single-slot ingestion queue
+    prevents write races/embedding storms; media **bytes are never decoded or embedded** (metadata-only
+    pointer).
+  * **A05 Security Misconfiguration** — `cap_drop ALL`, `no-new-privileges`, read-only rootfs
+    (miniserve), tini `init`, loopback binding, capped JSON body (`4mb`), bounded `top_k` (1–20), log
+    rotation caps.
+  * **A06 Vulnerable/Outdated Components** — pinned images (`pgvector/pgvector:pg17`,
+    `svenstaro/miniserve:0.29.0`, `node:24-bookworm-slim`); `--frozen-lockfile` install with a
+    supply-chain policy check.
+  * **A07 Identification/Auth Failures** — auth/MFA are owned entirely by the Host; the MCP server has
+    no user auth by design. miniserve is unauthenticated but loopback-only (accepted, see deviations).
+  * **A08 Software/Data Integrity** — frozen lockfile + supply-chain verification at build; no dynamic
+    `eval`/remote code.
+  * **A09 Logging/Monitoring Failures** — structured server-side logs + `/healthz`; transport and
+    `search` errors are logged server-side but return only **generic** messages (no stack traces leak to
+    the caller).
+  * **A10 SSRF** — the server makes exactly **one** outbound request, to the fixed OpenRouter base URL
+    (no user-controlled URLs), so there is no SSRF surface (unlike web-search, which needs an explicit
+    guard). Path traversal is likewise closed: `toFileRef` rejects anything escaping the Root Folder
+    (`..`), and the watcher only emits paths under `FILES_ROOT`.
+* **Issues faced:** None.
+* **Deviations / accepted risks:**
+  * **miniserve stays** (not replaced with an authenticated explorer): it needs no auth store and is
+    unauthenticated, but the risk is mitigated by loopback-only binding + read-only rootfs + dropped
+    capabilities, which is appropriate for single-admin local use. Swapping it for an auth'd explorer is
+    left as a future option.
+  * **Hardening scoped to the file-knowledge services** (this checkpoint's subject). The equivalent
+    `init:`/`cap_drop`/`no-new-privileges` treatment could be applied to the web-search services in a
+    later pass; left untouched to respect checkpoint boundaries.
+* **Verification:** `node test/mcp-connection.test.mjs` → **ALL MCP-CONNECTION ASSERTIONS PASSED** (5
+  checks) against the rebuilt, hardened container. `docker stop` measured at **0.55 s** with the SIGTERM
+  handler logging its shutdown (graceful, no SIGKILL wait). The read-only miniserve still serves
+  (`GET :8081 → HTTP 200`) and `GET :3020/healthz → {"status":"ok"}`; all three file-knowledge services
+  came up healthy after the rebuild.

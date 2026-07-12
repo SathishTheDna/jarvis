@@ -21,4 +21,9 @@ COPY . .
 
 EXPOSE 3020
 
-CMD ["pnpm", "start"]
+# Run node DIRECTLY (tsx as a loader, not the tsx CLI wrapper, and no `pnpm`
+# wrapper) so this process receives SIGTERM as its own signal. Combined with the
+# compose `init: true` (tini as PID 1) this yields a clean, prompt graceful
+# shutdown — the src/index.ts SIGTERM handler closes the watcher, transports and
+# DB pool and exits 0, instead of pnpm/tsx swallowing the signal until SIGKILL.
+CMD ["node", "--import", "tsx", "src/index.ts"]

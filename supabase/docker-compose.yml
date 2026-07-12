@@ -423,6 +423,15 @@ services:
       context: ../mcp-servers/file-knowledge
     container_name: jarvis-mcp-file-knowledge
     restart: unless-stopped
+    # tini as PID 1 so SIGTERM reaches node directly (see Dockerfile CMD) for a
+    # prompt graceful shutdown, and to reap any short-lived children.
+    init: true
+    # Least privilege: this Node server needs no Linux capabilities and must never
+    # gain new privileges via setuid binaries.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       file-knowledge-db:
         condition: service_healthy
@@ -466,6 +475,14 @@ services:
     image: svenstaro/miniserve:0.29.0
     container_name: jarvis-file-knowledge-files
     restart: unless-stopped
+    # Hardening: read-only root filesystem (miniserve only ever writes into the
+    # mounted /data volume), no added capabilities, and no privilege escalation.
+    # The service is already bound to loopback only, so it is unreachable off-host.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     command:
       - /data
       - --title
