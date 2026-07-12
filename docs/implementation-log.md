@@ -1157,3 +1157,38 @@
   brand-new file was ingested without restart, and an unchanged file was **skipped on restart** (no
   re-embed, hash match). Cleanup of all test files propagated deletes back to the single `welcome.txt`
   seed; `GET :3020/healthz` → `{"status":"ok"}`.
+
+### Checkpoint 17: Media metadata-only cataloguing (image/audio/video pointers)
+
+* **What was built:** the ingestion pipeline now catalogues recognised media as **metadata-only
+  pointers** (spec §5.3) instead of skipping it. [extract.ts](../mcp-servers/file-knowledge/src/extract.ts)
+  gained a `MediaKind = 'image' | 'audio' | 'video'` classifier (`mediaKind(filename)`) backed by an
+  extension→family table (png/jpg/gif/webp/svg/heic/avif… , mp3/wav/flac/m4a/opus… , mp4/mov/mkv/webm/
+  avi…), and its MIME table was extended to cover those types. In
+  [ingest.ts](../mcp-servers/file-knowledge/src/ingest.ts), the `extractText === null` branch now calls
+  `catalogueMedia()`: it `stat`s the file for its size, builds a short natural-language **descriptor**
+  (e.g. *Audio file "briefing.mp3" (audio/mpeg, 4.9 KB) in the knowledge folder "…". This is a media
+  file catalogued as a metadata-only pointer — its contents are not indexed. Open it in the file
+  explorer to view or play it.*), embeds **only that descriptor** (never the media bytes), and upserts a
+  **single** row via the existing transactional `replaceDocumentChunks`. Row metadata is `{ filename,
+  subfolder, mime, kind: 'media', mediaType, size, sha }`. The change key is the SHA-256 of the
+  **descriptor** (not the file bytes), so unchanged media is skipped on the boot re-scan without ever
+  reading a potentially huge video. Non-media, non-text files (e.g. `.bin`, `.pdf`) remain skipped —
+  the corpus only ever holds `kind: 'text'` or `kind: 'media'` rows, matching spec §5.3 / §4.4. No
+  Host-contract or `search`-tool change (its description already advertised the media pointer shape);
+  real retrieval is still CP18.
+* **Issues faced:** None functional. Minor cosmetic note: `removePath` logs `removed from corpus` even
+  for a deleted file that was never catalogued (e.g. the `.bin`), since the `DELETE` is an unconditional
+  0-row no-op; left as-is (harmless).
+* **Deviations:** "Media" is scoped to recognised **image/audio/video** extensions (the three families
+  named in §5.3). Other unindexable types (PDF, archives, binaries) are **not** catalogued — the schema
+  defines only `text` and `media` kinds, so inventing a third pointer kind would exceed the spec. Media
+  files are fingerprinted by the descriptor hash (which depends on name/mime/size) rather than a
+  content hash, to avoid reading large media bytes purely for change detection.
+* **Verification:** `tsc --noEmit` clean; image rebuilt and healthy. Live against the running
+  container: a `.png`, an `.mp3`, and an `.mp4` in a subfolder were each catalogued as one
+  `kind: 'media'` row with the correct `mediaType`, MIME, `size`, subfolder, a natural-language
+  descriptor, and a `vector_dims = 3072` embedding; a `.bin` was **correctly skipped** (no row). A
+  container restart **skipped all three** unchanged media (no re-embed, descriptor-hash match). Deleting
+  the media files propagated row deletes, returning the corpus to the single `welcome.txt` (`text`)
+  seed; `GET :3020/healthz` → `{"status":"ok"}`.
