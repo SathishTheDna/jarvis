@@ -83,7 +83,8 @@ Neither applies to Phase 1.
 
 > **Naming (confirmed):** the Host lives in **`jarvis-app`** (hyphen, no space), with `mcp-servers/`
 > and `supabase/` at the root. Each MCP server additionally runs its **own dedicated
-> Postgres/pgvector container** (Q4 = A) for its `documents` vectors; the central `supabase/` stack
+> Postgres/pgvector container** (Q4 = A) for its `documents` vectors — declared as a **service in the
+> shared `supabase/docker-compose.yml`** (no per-server compose file); the central `supabase/` stack
 > holds only identity + registry + RBAC.
 
 ### 3.1 Repository root (`c:\dev\Hobby\jarvis\`)
@@ -97,7 +98,11 @@ jarvis/
 │   │   ├── migrations/         # Its OWN db (fetch_cache, search_audit)
 │   │   ├── Dockerfile
 │   │   └── .env
-│   └── _template/              # Reference/stub knowledge server (its own docker-compose + pgvector)
+│   └── file-knowledge/         # Phase 2: local RAG server — watches files/, embeds → its own pgvector
+│       ├── src/                # MCP `search` tool + chokidar ingestion + web file-explorer
+│       ├── files/              # Root Folder = host bind-mount (git-ignored) — the browsable corpus
+│       ├── migrations/         # Its OWN pgvector db (documents)
+│       └── Dockerfile          # Service added to supabase/docker-compose.yml (NO separate compose)
 ├── supabase/                   # Self-hosted Supabase + searxng + web-search services
 │   ├── docker-compose.yml      # Central stack + searxng + mcp-websearch + its postgres
 │   ├── .env                    # Stack secrets (git-ignored)
@@ -366,10 +371,9 @@ Each MCP server owns a `documents` table in its **own dedicated Postgres/pgvecto
 -- Lives in the MCP server's own database, NOT the central Jarvis DB.
 CREATE TABLE documents (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  content text NOT NULL,
-  metadata jsonb,                       -- { filename, subfolder, mime, ... }
-  embedding vector(3072),               -- OpenAI text-embedding-3-large
-  is_corporate_knowledge boolean DEFAULT false
+  content text NOT NULL,                 -- chunk text, or a descriptor for a media file
+  metadata jsonb,                        -- { filename, subfolder, mime, kind: 'text' | 'media' }
+  embedding vector(3072)                 -- text-embedding-3-large (media rows embed the descriptor)
 );
 CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);
 ```

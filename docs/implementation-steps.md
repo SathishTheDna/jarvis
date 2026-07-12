@@ -66,6 +66,30 @@ Two checkpoints ship **executable test scripts** for the critical backend paths:
 | CP10 | Register + grant web-search; wire into `/api/chat` | manual (RBAC + offline) |
 | CP11 | Admin dashboard | manual (toggle) |
 | CP12 | Hardening + security review + README | checklist |
+| CP13 | Admin dashboard, auth & user management (live MCP health) | manual |
+| CP14 | Zero-Email pivot — out-of-band provisioning (temp passwords) | manual + E2E |
+
+*(CP13–CP14 were added after the original Phase-1 plan; full detail lives in
+[implementation-log.md](implementation-log.md). Several smaller follow-ups — default tool access,
+display names, password strength, sign-out chat clear — are also logged there.)*
+
+### Phase 2 — Local File-Knowledge MCP server (RAG over a watched `files/` folder)
+
+> Mirrors the web-search layout: source in `mcp-servers/file-knowledge/`; services added to the
+> **single** `supabase/docker-compose.yml` (no separate compose). Corpus = a host **bind-mount**
+> `files/` browsable in **Windows Explorer** + a bundled **web file-explorer**. Its `documents`
+> vectors live in a **dedicated pgvector container** in the shared stack. **No Approach P** —
+> everything under `files/` is authorized corporate knowledge (tool-level RBAC only).
+
+| CP | Title | Test artifact |
+|---|---|---|
+| CP15 | Scaffold `file-knowledge` server + its pgvector DB + web file-explorer (compose wiring) | manual (boot + `/healthz` + Explorer/web UI) |
+| CP16 | Text ingestion: chokidar watcher → extract (md/txt/docx/xlsx) → chunk → embed → upsert/delete | ingest test |
+| CP17 | Media metadata-only cataloguing (image/audio/video → searchable descriptor pointer) | manual |
+| CP18 | `search` RAG tool + register in `public.tools` + admin grant | connection test + RBAC |
+| CP19 | Hardening + security review + docs/log | checklist |
+
+*(Detailed CP15–CP19 sections are written one checkpoint at a time as we build, per the workflow.)*
 
 ---
 
@@ -494,6 +518,69 @@ toggle back **on** → it returns. Non-admins cannot reach `/admin/*`.
 succeeds; a fresh clone + README steps reproduce a working stack.
 
 **Commit:** `chore: phase-1 hardening, security review, and README`
+
+---
+
+## CP13 — Admin dashboard, auth & user management (live MCP health)
+
+> Added after the original Phase-1 plan. Recorded in full in
+> [implementation-log.md](implementation-log.md) (Checkpoint 13). The SMTP invite/reset flow this
+> checkpoint originally shipped was **superseded by CP14** (Zero-Email); the summary below reflects the
+> current, post-CP14 shape.
+
+**Goal:** a complete admin dashboard — user roster (create/remove/role), a per-user tool-access
+matrix, and **live MCP server health** — all strictly env-driven (no hard-coded URLs, ports, or
+health paths).
+
+**Do:**
+- `lib/mcp/health.ts` — `healthUrlFor(endpoint)` (swap path → `MCP_HEALTH_PATH`, apply loopback
+  rewrite) + `pingActiveServers(supabase)` (parallel, env-timeout, never throws).
+- `app/api/admin/health/route.ts` — admin-only (`verifyAdmin`, fail-closed `401`), `force-dynamic` +
+  `no-store`; `app/(admin)/admin/use-tool-health.tsx` — client hook polling every 8 s → `HealthPill`.
+- `lib/auth/guards.ts` — `verifyAdmin()` (non-redirecting `{ ok }` for API routes).
+- Rewrote `(admin)/admin/tools` → `tools-registry.tsx` (live Online/Offline + `role="switch"` activate
+  toggle; deactivation never deletes grants); `users` → `users-roster.tsx` (roster + create/remove/
+  promote); new `users/[id]/page.tsx` + `user-tools-matrix.tsx` (per-user grant/revoke with live
+  health).
+- `(admin)/admin/actions.ts` — server actions each **re-verify** `requireAdmin()` before using the
+  service-role client; self-demotion / self-removal guards.
+
+**Verify:** `tsc`/`lint`/`build` clean; unauth `/admin/*` → `307 /login`; the health endpoint reports
+the web-search server **Online**; the RBAC grant/revoke path proven against the live host code
+(`loadActiveServers` + `authorizeServers`).
+
+**Commit:** `feat(admin): dashboard, user management, and live MCP health`
+
+---
+
+## CP14 — Zero-Email pivot (out-of-band provisioning)
+
+> Recorded in full in [implementation-log.md](implementation-log.md) (Checkpoint 14 + follow-ups).
+
+**Goal:** an **air-gapped, Zero-Email** deployment. Remove **all** transactional email; admins
+provision users and reset passwords **out-of-band** via a **one-time temporary password** shown once,
+followed by a forced password change and mandatory MFA on first login.
+
+**Do:**
+- Compose/env — remove all `GOTRUE_SMTP_*` + `GOTRUE_MAILER_URLPATHS_*` (keep
+  `GOTRUE_MAILER_AUTOCONFIRM=true`); strip `SMTP_*` / `SITE_URL` / `ORGANIZATION_NAME` and the `resend`
+  dependency.
+- `supabase/migrations/0005_requires_password_change.sql` — `public.users.requires_password_change`
+  (default `true`; backfill existing users → `false`).
+- `actions.ts` — `createUser` / `resetUserPassword` mint `generateTempPassword()` and set the flag in
+  **both** the DB column and JWT `app_metadata`; shown-once `TempPasswordDialog`. Reset **strips the
+  user's TOTP factor(s)** (a verified factor otherwise deadlocks an `aal1` password change).
+- `proxy.ts` — force-redirect to `/update-password` from the JWT claim (no DB read at `aal1`);
+  session-based `(auth)/update-password/page.tsx`; static admin-contact `forgot-password` page.
+- Follow-ups (logged): `0006` FK `ON DELETE CASCADE`; `0007` default tool access (Web Search on by
+  default); `0008` immutable per-user display name; isomorphic password-strength policy; sign-out
+  clears session-only chat history; admin lockout-recovery runbook.
+
+**Verify:** `build`/`tsc`/`lint` clean; `docker compose config` valid; migrations applied; full
+in-browser E2E (temp-password login → `/update-password` → `/mfa/enroll` → `/chat`, and a reset
+re-onboarding), plus the admin lockout-recovery block verified against the live admin.
+
+**Commit:** `feat(auth): zero-email out-of-band provisioning with forced password change`
 
 ---
 

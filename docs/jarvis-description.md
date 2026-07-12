@@ -30,7 +30,7 @@ The backend is a unified, self-hosted **Supabase** instance running in **Docker 
 *   **Identity (GoTrue):** Handles local authentication and mandatory **Multi-Factor Authentication (MFA/TOTP)**. Credentials never leave the local environment [16, 270, 306, Conversation History].
 *   **Database (PostgreSQL 17+):** The relational engine for metadata and application state.
 *   **Vector Engine (pgvector):** Provides integrated semantic search using **HNSW (Hierarchical Navigable Small World)** indexes. Document vectors are **not** stored centrally — each MCP server runs its own dedicated pgvector container (see §4.4). Each pgvector node supports up to ~50 million vectors with sub-10ms query latency before requiring horizontal sharding [18, 343, 348, Conversation History].
-*   **Storage & UI (Supabase Studio):** Serves as the "Windows Explorer" for Jarvis. Users browse, upload, and manage files (including mp3/mp4 playback) directly in the browser via the built-in Studio dashboard [159, 160, Conversation History].
+*   **File Access (Windows Explorer + Web UI):** Each file/knowledge MCP server maps its **Root Folder** to a host **bind-mount** named `files/`, so the corpus is browsable natively in **Windows Explorer** and any local tool. Each server also bundles a lightweight **web file-explorer** (upload, manage, and mp3/mp4 playback in the browser) exposed on its own port. **Supabase Studio** remains the central admin GUI for identity/registry/RBAC — it is not the corpus browser [Conversation History].
 *   **Private Web Search (SearXNG):** A self-hosted, zero-cost metasearch engine runs as an internal Docker service (`format=json`). It is **not** exposed publicly and is consumed only by the Web Search MCP server (§9), keeping all web egress under local control.
 
 ---
@@ -83,9 +83,8 @@ through the server's `search` MCP tool.
 CREATE TABLE documents (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
   content text NOT NULL,
-  metadata jsonb, -- Stores: { "filename": "spec.pdf", "subfolder": "project_a/docs" }
-  embedding vector(3072), -- OpenAI text-embedding-3-large (via OpenRouter / Vercel AI SDK)
-  is_corporate_knowledge boolean DEFAULT false -- Flag for Approach P
+  metadata jsonb, -- { "filename": "spec.pdf", "subfolder": "project_a/docs", "mime": ..., "kind": "text" | "media" }
+  embedding vector(3072) -- text-embedding-3-large (via OpenRouter); media rows embed a metadata descriptor
 );
 
 -- HNSW Index for high-speed retrieval
@@ -99,7 +98,7 @@ CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);
 ### 5.1. The "One Server = One Folder" Pattern
 Each MCP server monitors exactly one **Root Folder** recursively. This simplifies permissioning by grouping data into "Project Buckets" [Conversation History].
 *   **Watcher Callbacks:** Servers use local filesystem watchers (e.g., `chokidar`) to trigger ingestion immediately when a file is created, updated, or deleted [52, Conversation History].
-*   **Direct Sync:** Uploading a file via **Supabase Studio** to the server's mapped volume automatically triggers the ingestion loop [Conversation History].
+*   **Direct Sync:** Adding a file to the Root Folder — via **Windows Explorer** (it is a host bind-mount) or the server's bundled **web file-explorer** — automatically triggers the ingestion loop.
 
 ### 5.2. Ingestion Workflow
 1.  **Detection:** Local watcher detects a change in `/data/project_alpha/specs.md`.
@@ -107,11 +106,14 @@ Each MCP server monitors exactly one **Root Folder** recursively. This simplifie
 3.  **Vectorization:** Embeddings are generated via the Vercel AI SDK (OpenAI `text-embedding-3-large`, 3072 dims, routed through OpenRouter).
 4.  **Upsert:** The chunks are stored in the MCP server's own `documents` table (in that server's dedicated pgvector container) [Conversation History].
 
-### 5.3. "Approach P" (The Publishing Model)
-To prevent "rough drafts" from polluting the knowledge base, Jarvis follows a **Publishing Workflow** [Conversation History]:
-*   **Draft Phase:** Files remain in unindexed folders.
-*   **Verification:** A human moves the finalized file to the `/corporate_knowledge` folder.
-*   **Ingestion:** The ingestion tool detects the move and sets `is_corporate_knowledge = true`, making the document searchable by all authorized users [Conversation History].
+### 5.3. Media Files (Metadata-Only Cataloguing)
+Non-text media (image, audio, video) is **never decoded, interpreted, or embedded from its bytes**.
+Instead the server writes a single **metadata-only** record per media file — filename, subfolder,
+MIME type, size — and embeds a short **text descriptor** of that metadata so the file is findable by
+semantic search. When a query matches, Jarvis surfaces a **pointer** (e.g. *"There is a relevant
+audio file `briefing.mp3` in the knowledge folder — open it in the file explorer"*) instead of
+fabricating contents. Everything placed under the Root Folder is authorized **corporate knowledge**;
+tool-level RBAC (§6) alone governs who may search it.
 
 ---
 

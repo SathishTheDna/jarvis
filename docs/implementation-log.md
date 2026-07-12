@@ -1041,3 +1041,65 @@
   ([`(app)/chat/page.tsx`](<jarvis-app/app/(app)/chat/page.tsx>)) now imports the shared
   `CHAT_STORAGE_KEY`/`clearChatHistory` (New Chat reuses the same helper). `tsc` + `eslint` clean
   (only the pre-existing `markdown.tsx` `node` warnings).
+
+### Checkpoint 15: Scaffold `file-knowledge` server + pgvector DB + web file-explorer (Phase 2)
+
+* **What was built:** the first Phase-2 MCP server, scaffolded end-to-end and booting green in the
+  shared stack. New standalone pnpm package
+  [mcp-servers/file-knowledge/](../mcp-servers/file-knowledge/) mirrors the proven web-search pattern:
+  TypeScript run directly via `tsx` (no build step; `tsc --noEmit` gates types),
+  [package.json](../mcp-servers/file-knowledge/package.json) (`@modelcontextprotocol/sdk`, `express`,
+  `pg`, `zod`), [tsconfig.json](../mcp-servers/file-knowledge/tsconfig.json),
+  [pnpm-workspace.yaml](../mcp-servers/file-knowledge/pnpm-workspace.yaml) with the `esbuild:
+  allowBuilds` entry (the pnpm-11 hard-error fix), a slim
+  [Dockerfile](../mcp-servers/file-knowledge/Dockerfile) on `node:24-bookworm-slim` (no browser needed,
+  unlike web-search), plus `.dockerignore`, `.gitignore`, and `.env.example`. The source is a
+  Streamable-HTTP entrypoint ([src/index.ts](../mcp-servers/file-knowledge/src/index.ts): session-keyed
+  transports on `POST/GET/DELETE /mcp` + a `/healthz` probe), env-driven
+  [config](../mcp-servers/file-knowledge/src/config.ts) (`PORT`, `DATABASE_URL`, `FILES_ROOT`,
+  embedding/chunking knobs with safe defaults), a best-effort
+  [db pool](../mcp-servers/file-knowledge/src/db.ts) to its own pgvector container, and a
+  [server](../mcp-servers/file-knowledge/src/server.ts) that registers the **final-shape** `search`
+  tool (query + optional `top_k`, returns `{ results: [...] }`) — a scaffold that returns an empty
+  result set for now (ingestion lands in CP16/CP17, real retrieval in CP18), so the Host contract and
+  the future `public.tools` row never change.
+* **Compose + corpus:** three services were added to the single shared
+  [supabase/docker-compose.yml](../supabase/docker-compose.yml) (no per-server compose file):
+  `file-knowledge-db` (image `pgvector/pgvector:pg17`, its OWN `documents` corpus, migration
+  auto-applied via `docker-entrypoint-initdb.d`), `mcp-file-knowledge` (built from the package, host
+  port **loopback-only** `127.0.0.1:3020`, healthcheck via `node fetch /healthz`), and
+  `file-knowledge-files` — a **web file-explorer** (`svenstaro/miniserve:0.29.0`, loopback-only
+  `127.0.0.1:8081`) serving the *same* host directory the MCP server watches, so the Root Folder is
+  browsable/uploadable in the browser as well as in Windows Explorer. The corpus lives on a host
+  bind-mount [mcp-servers/file-knowledge/files/](../mcp-servers/file-knowledge/files/) (git-ignored,
+  `.gitkeep` committed), mounted at `/data/files` (MCP server) and `/data` (miniserve). Added a
+  dedicated `file-knowledge-db-data` volume and the `FILE_KNOWLEDGE_MCP_PORT_HOST` /
+  `FILE_KNOWLEDGE_FILES_PORT_HOST` / `FILE_KNOWLEDGE_DB_PASSWORD` entries to
+  [supabase/.env.example](../supabase/.env.example) (and the live git-ignored `.env`). The
+  [documents migration](../mcp-servers/file-knowledge/migrations/0001_documents.sql) creates
+  `CREATE EXTENSION vector`, the `documents` table (`content`, `metadata jsonb`, `embedding
+  vector(3072)`) matching spec §6.2, and an HNSW cosine index.
+* **Issues faced:** **pgvector cannot index a 3072-dim `vector`.** The spec DDL called for
+  `CREATE INDEX ... USING hnsw (embedding vector_cosine_ops)`, but pgvector's hnsw/ivfflat indexes cap
+  the `vector` type at **2000 dimensions** — `text-embedding-3-large` is 3072-dim, so that statement
+  fails during initdb and would leave the DB container unhealthy. Diagnosed and fixed by indexing the
+  **`halfvec(3072)` cast** instead (`halfvec` supports up to 4000 index dims): the column stays
+  `vector(3072)` (Host contract / spec §6.2 unchanged) while the index — and CP18's retrieval
+  `ORDER BY` — operate on `((embedding)::halfvec(3072)) halfvec_cosine_ops`. This is pgvector's own
+  documented workaround for >2000-dim embeddings. Verified the index was created by initdb:
+  `documents_embedding_hnsw_idx ... USING hnsw (((embedding)::halfvec(3072)) halfvec_cosine_ops)`.
+* **Deviations:** (1) The **web file-explorer** uses `svenstaro/miniserve` rather than the
+  `filebrowser` image floated during planning — miniserve needs no auth store or database, so it browses
+  the folder (with upload + mkdir, and inline mp3/mp4 playback via direct links) out-of-the-box for
+  loopback-only local admin use; the service is swappable for filebrowser/pgweb later. Hardening of this
+  UI (or dropping it) is deferred to CP19. (2) The `documents` column type is `vector(3072)` as specced,
+  but the **index/query path is `halfvec(3072)`** per the fix above — a retrieval-path detail CP18 must
+  honour (query embeddings cast to `halfvec` in the `ORDER BY`). (3) No automated MCP-connection test
+  was added yet (deferred to CP19 per the checkpoint map); CP15 was verified manually.
+* **Verification:** `pnpm -C mcp-servers/file-knowledge install` (esbuild postinstall ran via
+  allowBuilds) + `tsc --noEmit` clean; `docker compose config` renders all three services;
+  `docker compose up -d --build` built the image (frozen-lockfile install OK) and started all three —
+  `jarvis-file-knowledge-db` and `jarvis-mcp-file-knowledge` report **(healthy)**, `file-knowledge-files`
+  **Up**; `GET :3020/healthz` → `{"status":"ok"}`; `GET :8081/` → `200` (Root Folder listing, sample
+  `welcome.txt` visible); psql confirmed the `vector` extension, the `documents` table, and the halfvec
+  HNSW index. The `search` tool returns a well-formed empty result set (retrieval pending CP18).

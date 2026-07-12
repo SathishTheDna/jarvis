@@ -1,0 +1,5 @@
+# Standalone pnpm project (not part of the jarvis-app workspace). Allow esbuild
+# (pulled in by tsx) to run its install script so `pnpm install` completes
+# non-interactively, including inside the Docker build.
+allowBuilds:
+  esbuild: true

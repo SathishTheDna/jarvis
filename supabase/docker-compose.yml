@@ -384,7 +384,108 @@ services:
         max-size: "1m"
         max-file: "1"
 
+  # ---------------------------------------------------------------------------
+  # File-Knowledge MCP server — its OWN Postgres + pgvector (the `documents`
+  # corpus: text chunks + media metadata). Fully separate from the central
+  # Jarvis DB. The corpus migration (documents table + HNSW index on the
+  # halfvec cast) is applied automatically on first boot via initdb.
+  # ---------------------------------------------------------------------------
+  file-knowledge-db:
+    image: pgvector/pgvector:pg17
+    container_name: jarvis-file-knowledge-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fileknowledge
+      POSTGRES_USER: fileknowledge
+      POSTGRES_PASSWORD: ${FILE_KNOWLEDGE_DB_PASSWORD}
+    volumes:
+      - file-knowledge-db-data:/var/lib/postgresql/data
+      - ../mcp-servers/file-knowledge/migrations/0001_documents.sql:/docker-entrypoint-initdb.d/0001_documents.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fileknowledge -d fileknowledge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "1"
+
+  # ---------------------------------------------------------------------------
+  # File-Knowledge MCP server (§9 / Phase 2) — watches the Root Folder bind-mount
+  # and exposes a `search` tool over Streamable HTTP at /mcp. Host port bound to
+  # LOOPBACK ONLY so it is never reachable from the LAN/public network.
+  # ---------------------------------------------------------------------------
+  mcp-file-knowledge:
+    build:
+      context: ../mcp-servers/file-knowledge
+    container_name: jarvis-mcp-file-knowledge
+    restart: unless-stopped
+    depends_on:
+      file-knowledge-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FILE_KNOWLEDGE_MCP_PORT_HOST:-3020}:3020"
+    environment:
+      PORT: "3020"
+      DATABASE_URL: postgres://fileknowledge:${FILE_KNOWLEDGE_DB_PASSWORD}@file-knowledge-db:5432/fileknowledge
+      FILES_ROOT: /data/files
+      EMBEDDING_MODEL_ID: openai/text-embedding-3-large
+      EMBEDDING_DIMENSIONS: "3072"
+    volumes:
+      # The Root Folder — same host directory browsable in Windows Explorer and
+      # the web file-explorer below; chokidar watches it for ingestion (CP16).
+      - ../mcp-servers/file-knowledge/files:/data/files
+    healthcheck:
+      test:
+        - "CMD"
+        - "node"
+        - "-e"
+        - "fetch('http://localhost:3020/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "1"
+
+  # ---------------------------------------------------------------------------
+  # Web file-explorer for the File-Knowledge Root Folder — the browser-based
+  # counterpart to Windows Explorer (browse/upload/download; browsers play
+  # mp3/mp4 inline). Serves the SAME host directory the MCP server watches.
+  # Bound to LOOPBACK ONLY. Swappable for filebrowser/pgweb; miniserve needs no
+  # auth store, so it works out-of-the-box for local admin use.
+  # ---------------------------------------------------------------------------
+  file-knowledge-files:
+    image: svenstaro/miniserve:0.29.0
+    container_name: jarvis-file-knowledge-files
+    restart: unless-stopped
+    command:
+      - /data
+      - --title
+      - "Jarvis File Knowledge"
+      - --upload-files
+      - /data
+      - --mkdir
+      - --port
+      - "8080"
+    ports:
+      - "127.0.0.1:${FILE_KNOWLEDGE_FILES_PORT_HOST:-8081}:8080"
+    volumes:
+      - ../mcp-servers/file-knowledge/files:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "1"
+
 volumes:
   db-data:
   storage-data:
   web-search-db-data:
+  file-knowledge-db-data:

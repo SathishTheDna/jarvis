@@ -1,0 +1,28 @@
+{
+  "name": "jarvis-file-knowledge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local File-Knowledge MCP server for Project Jarvis (watches a Root Folder → pgvector RAG + media metadata catalogue).",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "express": "^5.2.1",
+    "pg": "^8.22.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.3.0",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.0"
+  }
+}

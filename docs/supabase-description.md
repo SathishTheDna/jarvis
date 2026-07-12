@@ -58,8 +58,8 @@ Self-hosted **full** Supabase bundle via Docker Compose (Q7), targeting Windows 
 |---|---|---|
 | **Postgres 17 + pgvector** | `supabase/postgres` | Relational engine for identity/registry/RBAC. pgvector installed but the central DB holds **no** document vectors. |
 | **GoTrue** | `supabase/gotrue` | Email/password auth + **mandatory TOTP MFA** (`aal2`). Short access-token TTL + refresh rotation. |
-| **Storage API** | `supabase/storage-api` | File storage backing Studio's "Windows Explorer" browsing. |
-| **Studio** | `supabase/studio` | Admin GUI: browse/upload files, inspect tables, **manually promote the first admin**. |
+| **Storage API** | `supabase/storage-api` | Part of the Supabase bundle (object storage). **Not** the corpus browser — knowledge files live on each MCP server's host bind-mount (`files/`). |
+| **Studio** | `supabase/studio` | Central admin GUI: inspect tables, **manually promote the first admin**. Knowledge corpora are browsed via each server's **web file-explorer** + **Windows Explorer**. |
 | **Kong** | `kong` | API gateway; single public entry (`http://localhost:54321`). |
 | **Realtime** | `supabase/realtime` | Change streams (available; optional for Phase 1). |
 | **Meta / pooler** | `supabase/postgres-meta`, `supavisor` | Schema introspection + connection pooling. |
