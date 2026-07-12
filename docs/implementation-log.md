@@ -1285,6 +1285,77 @@
   * **miniserve stays** (not replaced with an authenticated explorer): it needs no auth store and is
     unauthenticated, but the risk is mitigated by loopback-only binding + read-only rootfs + dropped
     capabilities, which is appropriate for single-admin local use. Swapping it for an auth'd explorer is
+    a possible future hardening.
+
+---
+
+## Phase 3 — File-Knowledge redesign: "Folder-as-a-Corpus" + Universal Search
+
+### Checkpoint 20: `corpora` schema, hash-partitioned `documents` & least-privilege `corpora_worker`
+
+* **What was built:**
+  * **[supabase/migrations/0012_corpora.sql](../supabase/migrations/0012_corpora.sql)** (idempotent) —
+    the Phase-3 storage tier, folded into **jarvis-db** (no more dedicated pgvector container):
+    * `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;` — pgvector lives in the Supabase
+      `extensions` schema, so the type/operators are `extensions.vector` / `extensions.halfvec`
+      (verified pgvector **0.8.2** in `supabase/postgres:17.6.1.143`).
+    * `CREATE SCHEMA corpora;` (owned by `postgres`, not the worker).
+    * `corpora.documents` **HASH-partitioned on `corpus`** into **16** partitions (`documents_p00`–
+      `documents_p15`, created via a `DO` loop). Columns: `id bigint GENERATED ALWAYS AS IDENTITY`,
+      `corpus text NOT NULL`, `content text`, `metadata jsonb`, `embedding extensions.vector(3072)`,
+      **`PRIMARY KEY (corpus, id)`** (partition key must be in the PK). HASH ⇒ new corpora hash into an
+      existing partition, so **zero runtime DDL** is ever needed (preserves the CREATE-less worker).
+    * Indexes on the **parent** (propagate to every partition): `documents_embedding_hnsw` =
+      `hnsw ((embedding::extensions.halfvec(3072)) extensions.halfvec_cosine_ops)` (halfvec cast because
+      pgvector caps `vector` indexes at 2000 dims — retrieval must cast the query to halfvec too in
+      CP21), plus a btree `documents_corpus_idx (corpus)`.
+    * **`corpora_worker`** login role, created once (idempotent `SELECT … WHERE NOT EXISTS … \gexec`),
+      then `ALTER ROLE … WITH PASSWORD :'corpora_pw'` and `SET search_path = corpora, extensions`.
+      Attributes: `LOGIN NOCREATEDB NOCREATEROLE NOBYPASSRLS` (NOSUPERUSER is the implicit default).
+      Grants: `USAGE` on `corpora` + `extensions`, and `SELECT/INSERT/UPDATE/DELETE` on
+      `corpora.documents` **only**. Revokes: `ALL ON SCHEMA public, auth`.
+  * **Env:** added `CORPORA_WORKER_PASSWORD` to [supabase/.env](../supabase/.env) (generated 32-char
+    base64url secret) and [supabase/.env.example](../supabase/.env.example) (placeholder). This is the
+    single credential the file-knowledge MCP server will use in CP21.
+* **Issues faced:**
+  * **`postgres` is not a superuser** in the Supabase image (`rolsuper=f`, but `createrole`+`bypassrls`).
+    An `ALTER/CREATE ROLE … NOSUPERUSER` fails with *"Only roles with the SUPERUSER attribute may alter
+    roles with the SUPERUSER attribute."* Fix: omit `NOSUPERUSER` entirely (it is the default anyway);
+    state only `NOCREATEDB NOCREATEROLE NOBYPASSRLS`, which `postgres` is allowed to set.
+  * **psql `:'corpora_pw'` interpolation** does **not** happen with `-c` and must **not** be inside a
+    `$$` block; it only interpolates when the script is fed over **stdin**. The migration therefore uses
+    `\gexec` + `:'corpora_pw'` and the documented apply pipes the file to `psql` (a bulk apply without
+    `-v corpora_pw` fails fast, which is the desired guard). The 16-partition `DO $$` loop needs no
+    variable, so the dollar-quote there is safe.
+  * A fresh role does **not** inherit `USAGE` on `extensions` (needed for the halfvec operator) — an
+    explicit `GRANT USAGE ON SCHEMA extensions` is required (and `postgres` can grant it).
+  * `SET ROLE corpora_worker` is refused for `postgres` in this image, so effective-privilege checks
+    used the 3-arg `has_*_privilege(role, …)` form and a real password login instead.
+* **Deviations / accepted risks:**
+  * **`REVOKE … ON SCHEMA public FROM corpora_worker` is belt-and-suspenders, not the real control.**
+    Supabase grants `USAGE` on `public` to `PUBLIC`, and a `PUBLIC` grant cannot be revoked from one
+    role — so the worker still has `public` schema USAGE. The **actual** isolation from `public.tools` /
+    `auth.users` is the **absence of any table privileges** (Supabase grants tables to
+    anon/authenticated/service_role, never to this worker or to `PUBLIC`). Verified below. The `auth`
+    revoke is a harmless no-op (`WARNING: no privileges could be revoked for "auth"`).
+  * `NOBYPASSRLS` is defense-in-depth only: the worker uses a direct `pg` connection (no end-user JWT),
+    so `auth.uid()` RLS never applies. Per-corpus isolation is enforced at the app layer (Host-injected
+    `corpus = ANY($1)` in CP21/CP23), not by RLS — a compromised worker process can read all corpora
+    (accepted, per the locked architecture).
+* **Verification (all passed):**
+  * Objects: `vector` extension present, `extensions.halfvec` type exists, `corpora.documents` exists;
+    `relkind='p'` (partitioned), **16** child partitions, table empty.
+  * Role attributes (`pg_roles`): `login`, `not_super`, `not_createdb`, `not_createrole`,
+    `not_bypassrls` all **t**.
+  * Effective grants (3-arg `has_*_privilege`): `INSERT`+`SELECT` on `corpora.documents` = **t**,
+    `USAGE` on `corpora`+`extensions` = **t**, `SELECT` on `public.tools` = **f**, `SELECT` on
+    `auth.users` = **f**.
+  * **Live credential test** — connected over TCP as `corpora_worker` (its real password): `INSERT`,
+    a self-cosine halfvec query (`WHERE corpus = ANY(ARRAY['__probe__'])` → score `1`), and `DELETE`
+    all succeeded; `current_user=corpora_worker`, table left empty (`remaining=0`).
+  * All DDL was first dry-run inside rolled-back transactions before writing the migration.
+* **Not committed** (per workflow — the user commits manually). Suggested message:
+  `feat(db): corpora schema, hash-partitioned documents, least-privilege corpora_worker`.
     left as a future option.
   * **Hardening scoped to the file-knowledge services** (this checkpoint's subject). The equivalent
     `init:`/`cap_drop`/`no-new-privileges` treatment could be applied to the web-search services in a

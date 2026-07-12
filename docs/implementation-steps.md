@@ -491,6 +491,265 @@ working RBAC gate and offline fallback.
 **Goal:** manage users and toggle per-user tool access.
 
 **Do:** `/admin/users` and `/admin/tools` with service-role-backed server actions (guarded by
+`requireAdmin`). *(Full CP11–CP19 detail is tracked in [implementation-log.md](implementation-log.md).)*
+
+---
+
+# Phase 3 — File-Knowledge redesign: "Folder-as-a-Corpus" + Universal Search
+
+> **Status:** planned. Supersedes the Phase-2 single-corpus file-knowledge design (dedicated pgvector
+> container + miniserve web explorer). The **same execution rules at the top of this file apply**: one
+> checkpoint at a time, verify, wait for `proceed to CP<n>`, then log before moving on. **Never commit
+> automatically.**
+
+**Locked architecture (all 8 blockers resolved — do not re-litigate):**
+
+1. **DB location & security** — `corpora.documents` lives inside **jarvis-db** under a dedicated
+   `corpora` schema. A least-privilege `corpora_worker` login role gets `USAGE` on `corpora` (+
+   `extensions` for the vector operators) and `SELECT/INSERT/UPDATE/DELETE` on `corpora.documents`
+   **only**; `USAGE`/privileges on `public` and `auth` are explicitly revoked.
+2. **Partitioning** — **HASH** partitioning on `corpus` (fixed partition count). Caps the number of
+   HNSW indexes, needs **zero runtime DDL** (preserves the CREATE-less worker role).
+3. **RBAC** — reuse `public.tools` (registry) + `public.user_tool_access` (grant). **Each KB folder is
+   its own `public.tools` row** (`corpus` set); grants are per-corpus. No new RBAC tables.
+4. **KB creation** — **terminal-only**. Admin runs `mkdir files/<Name>` on the host. **No** file-upload
+   or folder-creation API in the web app or MCP server (zero path-traversal surface).
+5. **Reconciliation** — MCP server exposes a single **read-only** internal `GET /internal/corpora`; the
+   Host periodically reads it and syncs `public.tools`. **No** write methods on the MCP server.
+6. **New-KB visibility** — **default-OFF / opt-in**. A new corpus is fail-closed until an admin adds a
+   `public.user_tool_access` grant.
+7. **Corpus identity** — **folder name is the corpus**. Renaming a folder is a destructive re-key (old
+   vectors dropped, files re-embedded). Accepted operational rule; no UUID sidecar files.
+8. **Egress** — the MCP server has **zero internet egress**. Embeddings route through the Host proxy
+   `/api/internal/embed`; the container is restricted to internal/loopback networking.
+
+**Universal search (zero LLM discretion):** the server exposes exactly one tool, `search(query)`. The
+Host computes the caller's authorized corpora from `public.user_tool_access`, injects them **out-of-band**
+(custom `x-jarvis-corpora` header on the per-request MCP client), and the server runs
+`… WHERE corpus = ANY($1)`. The LLM never sees or selects the corpora array.
+
+| CP | Title | Test artifact |
+|---|---|---|
+| CP20 | `corpora` schema + hash-partitioned `documents` + least-privilege `corpora_worker` role (jarvis-db) | SQL assertions |
+| CP21 | MCP server rewrite: jarvis-db wiring, corpus-tagged ingest, out-of-band search, `GET /internal/corpora`; compose teardown (dedicated DB + miniserve) | manual + raw MCP client |
+| CP22 | `public.tools.corpus` column + retire singleton row + Host folder→registry reconciliation | manual (reconcile) |
+| CP23 | Host search orchestration: connect-once, corpora-header injection, single `search` | RBAC (programmatic) |
+| CP24 | Egress lockdown: Host `/api/internal/embed` proxy + server uses it + Docker network restriction | manual (no-egress) |
+| CP25 | Hardening + security review + connection test + docs/log | checklist + test |
+
+---
+
+## CP20 — `corpora` schema, hash-partitioned table & least-privilege worker role
+
+**Goal:** jarvis-db holds an empty `corpora.documents` (HASH-partitioned on `corpus`, HNSW per
+partition) and a `corpora_worker` login role scoped to that table only.
+
+**Do:**
+- `supabase/migrations/0012_corpora.sql` (idempotent):
+  - `CREATE SCHEMA IF NOT EXISTS corpora;`
+  - `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;` **(verify the Supabase image ships
+    pgvector ≥ 0.7.0 so `halfvec` exists; the type/operators live in `extensions`).**
+  - `corpora.documents` partitioned **`BY HASH (corpus)`**: `corpus text NOT NULL`, `content text`,
+    `metadata jsonb`, `embedding extensions.vector(3072)`, identity `id bigint`,
+    **`PRIMARY KEY (corpus, id)`** (partition key must be in the PK).
+  - Create a fixed set of hash partitions (e.g. **16**: `… PARTITION OF corpora.documents FOR VALUES
+    WITH (MODULUS 16, REMAINDER n)` for n in 0..15).
+  - HNSW index on the parent using the halfvec cast (propagates to every partition, incl. future
+    ATTACH): `CREATE INDEX ON corpora.documents USING hnsw ((embedding::extensions.halfvec(3072))
+    extensions.halfvec_cosine_ops);` plus a btree on `corpus`.
+  - `CREATE ROLE corpora_worker LOGIN PASSWORD :'corpora_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOBYPASSRLS;` (guarded with a `DO`/`pg_roles` existence check so re-runs don't error).
+  - Grants: `GRANT USAGE ON SCHEMA corpora, extensions TO corpora_worker;`
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON corpora.documents TO corpora_worker;`
+    `ALTER ROLE corpora_worker SET search_path = corpora, extensions;`
+  - Revokes (assume-breach intent + cut any direct grants):
+    `REVOKE ALL ON SCHEMA public, auth FROM corpora_worker;`
+    `REVOKE ALL ON ALL TABLES IN SCHEMA public, auth FROM corpora_worker;`
+    Schema/table owned by `postgres` (worker is DML-only, cannot `DROP`).
+- `supabase/.env` + `.env.example`: add `CORPORA_WORKER_PASSWORD` (used both to create the role here and
+  as the MCP server's DB credential in CP21). Remove the now-obsolete `FILE_KNOWLEDGE_DB_PASSWORD` in CP21.
+
+**Apply (password via psql var, not a dollar-quoted block):**
+```powershell
+Get-Content supabase\migrations\0012_corpora.sql -Raw |
+  docker exec -i jarvis-db psql -v ON_ERROR_STOP=1 -v corpora_pw="$env:CORPORA_WORKER_PASSWORD" -U postgres -d postgres
+```
+
+**Verify (SQL assertions — expect all `t`):**
+```sql
+-- extension + halfvec available
+SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector') AS vector_ok,
+       to_regtype('extensions.halfvec') IS NOT NULL              AS halfvec_ok;
+-- table is partitioned, 16 partitions, empty
+SELECT (SELECT relkind FROM pg_class WHERE oid='corpora.documents'::regclass) = 'p' AS is_partitioned,
+       (SELECT count(*) FROM pg_inherits WHERE inhparent='corpora.documents'::regclass) = 16 AS parts_ok;
+-- role is least-privilege
+SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolbypassrls AS role_locked
+FROM pg_roles WHERE rolname='corpora_worker';
+-- worker CAN write documents, CANNOT read public/auth
+SELECT has_table_privilege('corpora_worker','corpora.documents','INSERT') AS can_write,
+       NOT has_table_privilege('corpora_worker','public.tools','SELECT')  AS no_public,
+       NOT has_table_privilege('corpora_worker','auth.users','SELECT')    AS no_auth;
+```
+
+**Commit:** `feat(db): corpora schema, hash-partitioned documents, least-privilege corpora_worker`
+
+---
+
+## CP21 — MCP server rewrite: corpus-aware ingest + out-of-band search
+
+**Goal:** the single file-knowledge container ingests each top-level `files/<Corpus>/…` folder into
+`corpora.documents` tagged by `corpus`, and answers `search` scoped to a Host-injected corpora array.
+The dedicated pgvector container and miniserve are gone.
+
+**Do (server — `mcp-servers/file-knowledge/src/`):**
+- `config.ts`: point `DATABASE_URL` at **jarvis-db as `corpora_worker`** (`postgres://corpora_worker:…@db:5432/postgres`); keep `FILES_ROOT=/data/files`; add `INTERNAL_API_TOKEN`. *(Embeddings still go
+  direct to OpenRouter for now — swapped to the Host proxy in CP24.)*
+- `ingest.ts` — `toFileRef`: **corpus = first path segment**; `subPath` = the remainder; **skip
+  root-level files** (no corpus) with a log line. `metadata` now carries `{ corpus, subPath, filename,
+  … }`.
+- `db.ts`: add `corpus` to every query. `searchDocuments(corpora: string[], embedding, topK)` →
+  `WHERE corpus = ANY($1) ORDER BY (embedding)::extensions.halfvec(3072) <=> …`. Scope
+  `replaceDocumentChunks` / `getDocumentSha` / `deleteDocument` by `(corpus, subPath, filename)`.
+- `server.ts`: `search(query, top_k?)` reads the **authorized corpora** from per-request context (below)
+  and passes them to `searchDocuments`; **empty/missing corpora → `{ results: [] }`** (fail-closed).
+- `index.ts`:
+  - Read `x-jarvis-corpora` (base64-encoded JSON string array) on each `/mcp` request and thread it to
+    the tool handler via `AsyncLocalStorage` (per-request store).
+  - Add **`GET /internal/corpora`** → `{ corpora: string[] }` = immediate subdirectory names of
+    `FILES_ROOT`. Require the `INTERNAL_API_TOKEN` header; **read-only, no POST/PUT/DELETE**.
+- Delete `mcp-servers/file-knowledge/migrations/0001_documents.sql` (schema now owned by CP20).
+
+**Do (compose/env — `supabase/`):**
+- `docker-compose.yml`: `mcp-file-knowledge` `DATABASE_URL` → `db` as `corpora_worker`; **remove**
+  `file-knowledge-db` service + `file-knowledge-db-data` volume; **remove** `file-knowledge-files`
+  (miniserve) service. Add `depends_on: db` (healthy).
+- `.env`/`.env.example`: drop `FILE_KNOWLEDGE_DB_PASSWORD` and `FILE_KNOWLEDGE_FILES_PORT_HOST`; add
+  `INTERNAL_API_TOKEN`.
+
+**Verify:**
+```powershell
+docker compose -f supabase/docker-compose.yml up -d --build db mcp-file-knowledge
+mkdir mcp-servers/file-knowledge/files/Sales -Force
+Set-Content mcp-servers/file-knowledge/files/Sales/welcome.md "Acme pricing is tiered."
+Set-Content mcp-servers/file-knowledge/files/loose.md "should be ignored (no corpus)"
+# ~5s later:
+docker exec jarvis-db psql -U postgres -d postgres -c "SELECT corpus, count(*) FROM corpora.documents GROUP BY 1;"
+#   -> Sales | N ; loose.md NOT present
+(Invoke-WebRequest -UseBasicParsing -Headers @{ 'x-internal-token'=$env:INTERNAL_API_TOKEN } http://127.0.0.1:3020/internal/corpora).Content  # {"corpora":["Sales"]}
+```
+Raw MCP client (throwaway, then delete): `search` with header `x-jarvis-corpora = base64(["Sales"])`
+returns the chunk; with `base64(["Nope"])` returns `{results:[]}`.
+
+**Commit:** `feat(file-knowledge): corpus-tagged ingest + out-of-band search on jarvis-db; drop dedicated DB + miniserve`
+
+---
+
+## CP22 — Registry `corpus` column + folder→registry reconciliation
+
+**Goal:** every top-level folder is mirrored as an `is_active`, default-OFF `public.tools` row via a
+read-only sync; the old singleton "File Knowledge" row is retired.
+
+**Do:**
+- `supabase/migrations/0013_tools_corpus.sql` (idempotent): `ALTER TABLE public.tools ADD COLUMN IF NOT
+  EXISTS corpus text;` partial unique index `… (corpus) WHERE corpus IS NOT NULL`; **deactivate/remove**
+  the CP18/`0009` singleton `name='File Knowledge'` row (corpus rows replace it). Regenerate
+  `supabase-types.ts` (UTF-8 no-BOM re-encode).
+- `jarvis-app/lib/mcp/reconcile.ts`: `reconcileCorpora(adminClient)` → `GET
+  {FILE_KNOWLEDGE_INTERNAL_URL}/internal/corpora` (with `INTERNAL_API_TOKEN`) → **upsert** one
+  `public.tools` row per corpus (`corpus=<name>`, shared `endpoint_url`
+  `http://mcp-file-knowledge:3020/mcp`, `root_folder_path=file:///data/files/<name>`, `is_active=true`,
+  `default_access=false`, generic description) → **deactivate** corpus rows whose folder disappeared.
+  Service-role; never throws into the request.
+- Trigger reconcile from the admin **Tools** page RSC load
+  (`app/(admin)/admin/tools/page.tsx`) and expose a manual "Sync corpora" server action.
+- `jarvis-app/.env(.example)`: add `FILE_KNOWLEDGE_INTERNAL_URL`, `INTERNAL_API_TOKEN`.
+
+**Verify:**
+```powershell
+mkdir mcp-servers/file-knowledge/files/Engineering -Force
+# open /admin/tools (runs reconcile), then:
+docker exec jarvis-db psql -U postgres -d postgres -c "SELECT name, corpus, is_active, default_access FROM public.tools WHERE corpus IS NOT NULL ORDER BY corpus;"
+#   -> Engineering / Sales rows, is_active=t, default_access=f, and ZERO rows in user_tool_access for them
+```
+Remove a folder → reconcile → its row flips `is_active=false`.
+
+**Commit:** `feat(host): tools.corpus column + read-only folder→registry reconciliation (default-off)`
+
+---
+
+## CP23 — Host search orchestration (connect-once, corpora-header injection)
+
+**Goal:** the LLM sees exactly one `search` tool; the Host connects the file-knowledge endpoint once
+with the caller's granted corpora, so results are tenant-scoped without any LLM input.
+
+**Do:**
+- `lib/mcp/registry.ts`: select `corpus`; add `corpus: string | null` to `McpServer`.
+- `lib/mcp/client.ts`: allow optional per-request `headers` on `connectServer`.
+- `lib/mcp/tools.ts`: **group granted servers by `endpointUrl`.** For the file-knowledge endpoint,
+  collect the granted corpora (rows with `corpus != null`), connect **once** with
+  `x-jarvis-corpora = base64(JSON(corpora))`, and expose the single `search` tool. Zero granted corpora
+  → do **not** connect it (no `search` tool at all). Non-corpus servers (web-search) unchanged.
+- Keep `authorize.ts` as-is (corpus rows are ordinary grants).
+
+**Verify (programmatic, CP11-style aal2 session — no browser):** with the service-role client, grant
+only the `Sales` corpus row → run the real `gatherAuthorizedTools` → `search("pricing")` returns
+Sales-only hits; grant none → tool surface has **no** `search`; grant `Sales`+`Engineering` → union.
+Delete the throwaway script after.
+
+**Commit:** `feat(host): single search tool with out-of-band corpora binding from user_tool_access`
+
+---
+
+## CP24 — Egress lockdown: Host embed proxy + no-internet MCP container
+
+**Goal:** the MCP server has **no** OpenRouter key and **no** internet route; all embeddings flow
+through the Host.
+
+**Do:**
+- `jarvis-app/app/api/internal/embed/route.ts`: `POST { texts: string[] } → { embeddings: number[][] }`
+  via OpenRouter (Host already holds `OPENROUTER_API_KEY`). Guard with `INTERNAL_API_TOKEN`;
+  `runtime='nodejs'`, `no-store`; dimension-validated (3072).
+- Server `src/embeddings.ts`: call `{HOST_EMBED_URL}/api/internal/embed` (with token) instead of
+  OpenRouter. `config.ts`: add `HOST_EMBED_URL`, drop `OPENROUTER_API_KEY`/`OPENROUTER_BASE_URL`.
+- `docker-compose.yml`: place `mcp-file-knowledge` on an **internal-only** network (still reaches `db`
+  and the Host embed proxy; no internet). Document the dev vs prod host address for the embed proxy
+  (`host.docker.internal` in local dev; the Host service name in a containerized prod Host).
+
+**Verify:**
+```powershell
+docker exec jarvis-mcp-file-knowledge printenv | Select-String OPENROUTER   # (no matches)
+docker exec jarvis-mcp-file-knowledge node -e "fetch('https://openrouter.ai').then(()=>console.log('REACHABLE')).catch(e=>console.log('BLOCKED',e.code))"  # BLOCKED
+# drop a new file -> still ingests (embeds via Host); search still returns hits
+```
+
+**Commit:** `feat(file-knowledge): route embeddings through host proxy; lock MCP container egress`
+
+---
+
+## CP25 — Hardening, security review, connection test & docs
+
+**Goal:** Phase 3 is hardened, reviewed, tested, and documented.
+
+**Do:**
+- Update `mcp-servers/file-knowledge/test/mcp-connection.test.mjs`: handshake exposes exactly one
+  `search` tool; corpora-header scoping (granted corpus returns hits, unknown corpus returns empty);
+  `GET /internal/corpora` requires the token; assert **no** write endpoints (POST/PUT/DELETE → 404/405).
+  Wire into `pnpm test`.
+- **OWASP review** (log it): out-of-band binding (LLM cannot set corpora); least-privilege
+  `corpora_worker` (re-run CP20 privilege assertions); no file-write surface (terminal-only KB
+  creation); egress lockdown; fully parameterized SQL; internal token + loopback for `/internal/*`.
+- Docs: rewrite `docs/creating-file-knowledge-mcp-server.md` for the folder-as-corpus workflow
+  (`mkdir files/<Name>` → reconcile → grant); update `getting-started.md`, `jarvis-description.md`,
+  `jarvis-app-description.md` where they describe the old single-corpus design. Update repo memory.
+
+**Verify:**
+```powershell
+node mcp-servers/file-knowledge/test/mcp-connection.test.mjs   # ALL ASSERTIONS PASSED
+pnpm -C jarvis-app exec tsc --noEmit; pnpm -C jarvis-app exec eslint "app/**/*.{ts,tsx}" "lib/**/*.{ts,tsx}"
+```
+
+**Commit:** `chore(file-knowledge): phase-3 hardening, security review, connection test, and docs`
 `role='admin'` + `aal2`).
 
 **Verify:** toggle web-search **off** for a user → that user immediately loses the tool in chat;
