@@ -612,6 +612,30 @@ node mcp-servers/web-search/test/mcp-connection.test.mjs        # expect "ALL MC
 
 ---
 
+## CP16 — Nullability hardening on the identity/registry tables
+
+**Goal:** a data-validation pass so every column that must always carry a value is `NOT NULL` across
+the authentication and web-search tables. Headline fix: `public.users.name` is a **required** field.
+
+- `supabase/migrations/0011_users_name_not_null.sql`:
+  - Redefine `handle_new_user()` to insert `name` (from `user_metadata.name`, fallback to email) so
+    the mirror never produces a NULL name.
+  - Backfill existing NULLs, then `SET NOT NULL` on `users.name`, `users.role`, `users.mfa_enabled`,
+    `users.created_at`, and `tools.is_active`.
+- App: `createUser` passes `user_metadata: { name }`; regenerate `supabase-types.ts`.
+- Left nullable by design: `tools.description`, `websearch.search_audit.result_count`.
+
+**Verify:**
+```powershell
+Get-Content .\supabase\migrations\0011_users_name_not_null.sql -Raw | docker exec -i jarvis-db psql -v ON_ERROR_STOP=1 -U postgres -d postgres
+pnpm -C jarvis-app exec tsc --noEmit   # clean
+docker exec -i jarvis-db psql -U postgres -d postgres -c "SELECT table_name, column_name, is_nullable FROM information_schema.columns WHERE table_name IN ('users','tools') ORDER BY 1,2;"
+```
+
+**Commit:** `fix(db): make users.name required and harden column nullability`
+
+---
+
 ## Appendix — Test dependency summary
 
 | Test | Package(s) | Location |

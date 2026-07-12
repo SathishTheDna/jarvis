@@ -15,7 +15,7 @@ export type Database = {
           description: string | null
           endpoint_url: string
           id: string
-          is_active: boolean | null
+          is_active: boolean
           name: string
           root_folder_path: string
         }
@@ -24,7 +24,7 @@ export type Database = {
           description?: string | null
           endpoint_url: string
           id?: string
-          is_active?: boolean | null
+          is_active?: boolean
           name: string
           root_folder_path: string
         }
@@ -33,7 +33,7 @@ export type Database = {
           description?: string | null
           endpoint_url?: string
           id?: string
-          is_active?: boolean | null
+          is_active?: boolean
           name?: string
           root_folder_path?: string
         }
@@ -71,31 +71,31 @@ export type Database = {
       }
       users: {
         Row: {
-          created_at: string | null
+          created_at: string
           email: string
           id: string
-          mfa_enabled: boolean | null
-          name: string | null
+          mfa_enabled: boolean
+          name: string
           requires_password_change: boolean
-          role: string | null
+          role: string
         }
         Insert: {
-          created_at?: string | null
+          created_at?: string
           email: string
           id: string
-          mfa_enabled?: boolean | null
-          name?: string | null
+          mfa_enabled?: boolean
+          name: string
           requires_password_change?: boolean
-          role?: string | null
+          role?: string
         }
         Update: {
-          created_at?: string | null
+          created_at?: string
           email?: string
           id?: string
-          mfa_enabled?: boolean | null
-          name?: string | null
+          mfa_enabled?: boolean
+          name?: string
           requires_password_change?: boolean
-          role?: string | null
+          role?: string
         }
         Relationships: []
       }

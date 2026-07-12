@@ -136,6 +136,9 @@ export async function createUser(
     password: tempPassword,
     email_confirm: true,
     app_metadata: { requires_password_change: true },
+    // The handle_new_user trigger reads this to set the (NOT NULL, immutable)
+    // public.users.name at insert time.
+    user_metadata: { name },
   })
 
   if (error || !data.user) {
@@ -149,9 +152,10 @@ export async function createUser(
     }
   }
 
-  // The handle_new_user trigger mirrors the account into public.users; force the
-  // durable flag on (the JWT app_metadata above drives the pre-MFA guard) and set
-  // the immutable display name (initial null→value assignment, allowed by trigger).
+  // The handle_new_user trigger mirrors the account into public.users and sets the
+  // (NOT NULL, immutable) display name from the user_metadata above. Force the
+  // durable flag on (the JWT app_metadata drives the pre-MFA guard); `name` is
+  // re-asserted to the same value (a no-op the immutability trigger permits).
   await admin
     .from('users')
     .update({ requires_password_change: true, name })

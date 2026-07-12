@@ -1315,3 +1315,21 @@
 * **Verified:** `docker compose config --quiet` OK; `tsc --noEmit` clean for the web-search server;
   migration `0010` applied to `jarvis-db`; stack recreated with `--remove-orphans` and the orphaned
   `jarvis-supabase_web-search-db-data` volume removed.
+
+---
+
+### Change: Nullability hardening on the identity/registry tables
+* **What changed:** A data-validation pass over the authentication (`public.users`, `public.tools`,
+  `public.user_tool_access`) and web-search (`websearch.fetch_cache`, `websearch.search_audit`)
+  tables. Columns that always carry a value were tightened to **NOT NULL**; the headline fix is that
+  `public.users.name` is now a **required** field (was nullable).
+  * **Migration:** `supabase/migrations/0011_users_name_not_null.sql` — redefines
+    `handle_new_user()` to populate `name` at insert (from `user_metadata.name`, falling back to
+    email), backfills any NULLs, then sets `NOT NULL` on `users.name`, `users.role`,
+    `users.mfa_enabled`, `users.created_at`, and `tools.is_active`.
+  * **App:** `createUser` (admin actions) now passes `user_metadata: { name }` so the trigger sets
+    the immutable name at insert; `supabase-types.ts` regenerated to drop the `| null` on those Rows.
+  * **Findings:** `user_tool_access` (composite PK) and both `websearch` tables were already correct;
+    `tools.description` and `search_audit.result_count` remain legitimately nullable (optional).
+* **Verified:** `tsc --noEmit` + eslint clean (0 errors); migration applied to `jarvis-db`; an
+  `information_schema.columns` audit confirms every required column is `is_nullable = NO`.
