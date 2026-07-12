@@ -14,8 +14,12 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "chokidar": "^4.0.3",
     "express": "^5.2.1",
+    "js-tiktoken": "^1.0.21",
+    "mammoth": "^1.12.0",
     "pg": "^8.22.0",
+    "xlsx": "^0.18.5",
     "zod": "^4.4.3"
   },
   "devDependencies": {

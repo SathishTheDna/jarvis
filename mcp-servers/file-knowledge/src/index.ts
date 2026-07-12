@@ -7,6 +7,7 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 import { config } from './config.js'
 import { createMcpServer } from './server.js'
 import { closeDb } from './db.js'
+import { startWatcher } from './watcher.js'
 
 /**
  * Streamable-HTTP entrypoint for the File-Knowledge MCP server. Each client
@@ -83,12 +84,16 @@ app.get('/healthz', (_req, res) => {
 
 const server = app.listen(config.port, () => {
   console.log(`[file-knowledge] MCP server listening on :${config.port}/mcp`)
-  console.log(`[file-knowledge] watching Root Folder: ${config.filesRoot} (ingestion in CP16)`)
+  console.log(`[file-knowledge] watching Root Folder: ${config.filesRoot}`)
 })
+
+// Start ingesting the Root Folder (chokidar → extract → chunk → embed → upsert).
+const watcher = startWatcher()
 
 async function shutdown(signal: string): Promise<void> {
   console.log(`[file-knowledge] received ${signal}, shutting down…`)
   server.close()
+  await watcher.close().catch(() => {})
   for (const transport of transports.values()) {
     await transport.close().catch(() => {})
   }

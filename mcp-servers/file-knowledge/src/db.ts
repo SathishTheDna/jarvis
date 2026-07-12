@@ -31,6 +31,86 @@ export async function countDocuments(): Promise<number> {
   }
 }
 
+/** One `documents` row to write: chunk text + its metadata + embedding. */
+export interface DocumentChunkRow {
+  content: string
+  metadata: Record<string, unknown>
+  embedding: number[]
+}
+
+/** pgvector text literal for a `vector`/`halfvec` column, e.g. `[0.1,0.2,…]`. */
+function vectorLiteral(embedding: number[]): string {
+  return `[${embedding.join(',')}]`
+}
+
+/**
+ * The `sha` recorded for a file's chunks (the hash of the source bytes at last
+ * ingest), or null if the file is not yet in the corpus. Used to skip
+ * re-embedding unchanged files.
+ */
+export async function getDocumentSha(filename: string, subfolder: string): Promise<string | null> {
+  if (!pool) return null
+  try {
+    const { rows } = await pool.query<{ sha: string | null }>(
+      `SELECT metadata->>'sha' AS sha FROM documents
+        WHERE metadata->>'filename' = $1 AND metadata->>'subfolder' = $2
+        LIMIT 1`,
+      [filename, subfolder],
+    )
+    return rows[0]?.sha ?? null
+  } catch (err) {
+    console.error('[db] getDocumentSha failed:', (err as Error).message)
+    return null
+  }
+}
+
+/**
+ * Atomically replace all rows for one file: delete the file's existing chunks
+ * and insert the new ones in a single transaction, so a search never sees a
+ * partially-updated document. Passing an empty array simply clears the file.
+ */
+export async function replaceDocumentChunks(
+  filename: string,
+  subfolder: string,
+  chunks: DocumentChunkRow[],
+): Promise<void> {
+  if (!pool) return
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query(
+      `DELETE FROM documents WHERE metadata->>'filename' = $1 AND metadata->>'subfolder' = $2`,
+      [filename, subfolder],
+    )
+    for (const chunk of chunks) {
+      await client.query(
+        `INSERT INTO documents (content, metadata, embedding)
+         VALUES ($1, $2::jsonb, $3::vector)`,
+        [chunk.content, JSON.stringify(chunk.metadata), vectorLiteral(chunk.embedding)],
+      )
+    }
+    await client.query('COMMIT')
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw err
+  } finally {
+    client.release()
+  }
+}
+
+/** Delete all chunks for a file that was removed from the Root Folder. */
+export async function deleteDocument(filename: string, subfolder: string): Promise<void> {
+  if (!pool) return
+  try {
+    await pool.query(
+      `DELETE FROM documents WHERE metadata->>'filename' = $1 AND metadata->>'subfolder' = $2`,
+      [filename, subfolder],
+    )
+  } catch (err) {
+    console.error('[db] deleteDocument failed:', (err as Error).message)
+  }
+}
+
 /** Close the pool on shutdown. */
 export async function closeDb(): Promise<void> {
   if (pool) await pool.end().catch(() => {})

@@ -432,6 +432,7 @@ services:
       PORT: "3020"
       DATABASE_URL: postgres://fileknowledge:${FILE_KNOWLEDGE_DB_PASSWORD}@file-knowledge-db:5432/fileknowledge
       FILES_ROOT: /data/files
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
       EMBEDDING_MODEL_ID: openai/text-embedding-3-large
       EMBEDDING_DIMENSIONS: "3072"
     volumes:
