@@ -101,6 +101,26 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
+/**
+ * Standalone "thinking" indicator shown in the gap between clicking Send and the
+ * first streamed token, when no assistant message exists yet and the model has
+ * not emitted any reasoning parts. Once real content starts streaming the
+ * assistant bubble (or the reasoning panel) takes over and this disappears.
+ */
+function ThinkingIndicator() {
+  return (
+    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <Sparkles className="size-3.5 animate-pulse text-primary" />
+      <span>Thinking</span>
+      <span className="flex items-center gap-1">
+        <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.3s]" />
+        <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.15s]" />
+        <span className="size-1.5 animate-bounce rounded-full bg-current" />
+      </span>
+    </div>
+  )
+}
+
 export default function ChatPage() {
   const [input, setInput] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -318,6 +338,12 @@ export default function ChatPage() {
           })
         )}
 
+        {status === 'submitted' && messages.at(-1)?.role === 'user' ? (
+          <div className="flex flex-col items-start">
+            <ThinkingIndicator />
+          </div>
+        ) : null}
+
         {error ? (
           <div className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
             {error.message?.trim()
@@ -327,30 +353,35 @@ export default function ChatPage() {
         ) : null}
       </div>
 
-      <form onSubmit={handleSubmit} className="flex items-end gap-2 border-t border-border p-4">
-        <textarea
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault()
-              handleSubmit(event)
-            }
-          }}
-          placeholder="Message Jarvis…"
-          rows={1}
-          className="flex-1 resize-none rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        />
-        {isStreaming ? (
-          <Button type="button" variant="outline" onClick={() => stop()}>
-            Stop
-          </Button>
-        ) : (
-          <Button type="submit" disabled={!input.trim()}>
-            Send
-          </Button>
-        )}
-      </form>
+      <div className="sticky bottom-0 bg-gradient-to-t from-background via-background to-transparent px-4 pt-6 pb-4">
+        <form
+          onSubmit={handleSubmit}
+          className="mx-auto flex items-end gap-2 rounded-xl border border-input bg-card p-2 shadow-sm transition-colors focus-within:border-ring/60"
+        >
+          <textarea
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault()
+                handleSubmit(event)
+              }
+            }}
+            placeholder="Message Jarvis…"
+            rows={1}
+            className="max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
+          />
+          {isStreaming ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => stop()}>
+              Stop
+            </Button>
+          ) : (
+            <Button type="submit" size="sm" disabled={!input.trim()}>
+              Send
+            </Button>
+          )}
+        </form>
+      </div>
     </div>
   )
 }

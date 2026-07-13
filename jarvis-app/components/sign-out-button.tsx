@@ -14,9 +14,10 @@ export function SignOutButton({ action }: { action: () => Promise<void> }) {
     <form action={action}>
       <Button
         type="submit"
-        variant="outline"
+        variant="ghost"
         size="sm"
         onClick={() => clearChatHistory()}
+        className="text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-sidebar-ring/50"
       >
         Sign out
       </Button>

@@ -33,19 +33,23 @@ export default async function AppLayout({
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
-      <header className="flex items-center justify-between border-b border-border px-6 py-3">
-        <nav className="flex items-center gap-4 text-sm">
-          <Link href="/chat" className="font-semibold">
-            Jarvis
+      <header className="flex items-center justify-between border-b border-sidebar-border bg-sidebar px-6 py-3 text-sidebar-foreground">
+        <nav className="flex items-center gap-5">
+          <Link href="/chat" className="flex items-center gap-2 font-heading text-sm font-bold tracking-tight">
+            <span className="size-2 rounded-[1px] bg-sidebar-primary" aria-hidden />
+            JARVIS
           </Link>
           {isAdmin && (
-            <Link href="/admin" className="text-muted-foreground hover:text-foreground">
+            <Link
+              href="/admin"
+              className="brand-eyebrow text-sidebar-foreground/60 transition-colors hover:text-sidebar-foreground"
+            >
               Admin
             </Link>
           )}
         </nav>
         <div className="flex items-center gap-3">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-xs text-sidebar-foreground/60">
             {displayName}
           </span>
           <SignOutButton action={signOut} />

@@ -37,14 +37,6 @@ function mustChangePassword(claims: Record<string, unknown> | undefined): boolea
  * `/update-password` (blocking chat AND MFA until the password is set).
  */
 export async function proxy(request: NextRequest) {
-  // Machine-to-machine internal endpoints (e.g. the file-knowledge embed proxy)
-  // authenticate themselves with INTERNAL_API_TOKEN and carry no user session,
-  // so they must bypass the session-based guard rather than be redirected to
-  // /login. Their own handlers enforce the token.
-  if (request.nextUrl.pathname.startsWith('/api/internal/')) {
-    return NextResponse.next({ request })
-  }
-
   let response = NextResponse.next({ request })
 
   const supabase = createServerClient(
@@ -97,9 +89,15 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     /*
-     * Match all request paths except static assets and image files, so the
-     * session cookie is refreshed on every real navigation.
+     * Match all request paths EXCEPT:
+     *  - `/api/*` — every API route enforces its own auth (verifyAal2 /
+     *    verifyAdmin / INTERNAL_API_TOKEN). Crucially, keeping middleware off
+     *    `/api/chat` is what lets its token stream reach the browser live:
+     *    running middleware on a streaming route buffers the whole response
+     *    until completion (the "answer appears all at once" bug).
+     *  - static assets and image files.
+     * so the session cookie is refreshed on every real page navigation.
      */
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!api|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }
