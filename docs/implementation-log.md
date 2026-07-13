@@ -1668,3 +1668,34 @@
   (`corpora.documents` = 0 rows; `files/` back to `.gitkeep`).
 * **Not committed** (per workflow — the user commits manually). Suggested message:
   `chore(file-knowledge): phase-3 hardening, security review, connection test, and docs`.
+
+### Change: Ingest PDF, all Excel formats & presentations
+
+* **What was built:**
+  * **`mcp-servers/file-knowledge/src/extract.ts`** — extended the **extract** stage (spec §5.2) with three
+    document parsers; chunk → embed → upsert are untouched (they operate on plain text regardless of source
+    format), so the new formats flow through the existing pipeline unchanged.
+    * **PDF (`.pdf`)** via `unpdf` (`extractText(bytes, { mergePages: true })`) — pure-JS, bundles pdf.js,
+      needs no canvas for text extraction. Scanned/image-only PDFs yield no embedded text → empty string,
+      which the caller already handles as "empty" (stale chunks cleared).
+    * **Excel — all formats:** the SheetJS branch grew from `.xlsx/.xls/.xlsm` to also cover
+      **`.xlsb/.ods/.fods`** (still `XLSX.read(buffer)` → CSV-per-sheet).
+    * **Presentations (`.pptx`, `.odp`)** via `officeparser` (`parseOfficeAsync(buffer)`).
+    * New **`guard()`** wrapper around every binary parser: a corrupt/password-protected/unsupported file
+      logs `[extract] … failed to parse …` and returns `null` (routed to media cataloguing = a no-op for
+      documents) instead of throwing and stalling the single-slot ingest queue.
+    * `MIME_BY_EXTENSION` extended for all new extensions (`application/pdf`, presentationml, ODF
+      spreadsheet/presentation, xlsb binary).
+  * **Deps:** added `unpdf` + `officeparser` (both pure JS — no native build step; `unpdf` pulls an optional
+    `@napi-rs/canvas` platform pkg + `pdfjs-dist`, unused on the text path). Lockfile refreshed; `--frozen-lockfile`
+    verified for the Docker build.
+  * **`mcp-servers/file-knowledge/test/extract.test.mjs`** (new) + `test:extract` script
+    (`node --import tsx`): self-contained fixtures generated in-memory — a hand-built minimal PDF (computed
+    xref), SheetJS `.xlsb`/`.ods` writers, and a hand-built minimal `.pptx` zip (stored-entry ZIP builder via
+    `zlib.crc32`). Asserts text extraction for each, graceful corrupt-file skip, and `mimeFor` mappings.
+* **Deviations:** Legacy **binary `.ppt`** is **not** supported (no maintained pure-JS parser) — skipped. No
+  **OCR**: scanned/image-only PDFs produce no text (out of scope; would need native Tesseract).
+* **Verification:** `pnpm test:extract` **ALL PASSED** (pdf/xlsb/ods/pptx extracted, corrupt `.pdf` skipped,
+  MIME map); `tsc --noEmit` clean; `pnpm install --frozen-lockfile` up to date. Picked up in the running stack
+  via `docker compose -f supabase/docker-compose.yml up -d --build mcp-file-knowledge`.
+* **Not committed** (per workflow — the user commits manually).
