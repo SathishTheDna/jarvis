@@ -1,34 +1,32 @@
-# Jarvis Design System — "Visco Industrial"
+# Jarvis Design System — "Ink & Emerald"
 
-> Brand anchor: **visco.no** (Visco — Industrial Visualization).
-> Values below were extracted directly from the live site's computed styles.
 > Tone: professional, technical, high-contrast enterprise B2B. No sci-fi, no
 > neon glow, no purple gradients, no soft floating cards.
 
 ---
 
-## 1. Brand DNA (scraped from visco.no)
+## 1. Brand DNA
 
-| Token | Value | Source on visco.no |
+| Token | Value | Role |
 | --- | --- | --- |
-| Primary teal | `#00AAB4` | Section fills, brand marks |
-| Teal bright | `#0CCFD3` | Accent fills / hover energy |
-| Teal light | `#84E6FF` | Highlights, tints |
-| Electric blue | `#164FF9` | Body links, interactive text |
-| Ink (chrome) | `#0A0A0A` | Header / footer bar |
-| Charcoal | `#212121` | Sub-headings |
-| Slate | `#444444` | Heading text |
-| Steel gray | `#676767` | Body copy |
-| Mint tint | `#EEFBFA` | Soft section backgrounds |
-| Panel gray | `#F4F4F4` | Card / panel surfaces |
+| Emerald (deep) | `#047857` | Primary actions in light mode |
+| Emerald | `#10B981` | Accent fills, charts |
+| Emerald (bright) | `#34D399` | Primary actions in dark mode and on chrome |
+| Emerald (light) | `#6EE7B7` | Highlights, tints |
+| Sky blue | `#0284C7` / `#38BDF8` | Focus rings (light / dark) |
+| Ink (chrome) | `#09090B` | Header / sidebar bar |
+| Zinc 800 | `#27272A` | Sub-headings, text on panels |
+| Zinc 500 | `#71717A` | Secondary text |
+| Mint tint | `#ECFDF5` | Soft hover / highlight backgrounds |
+| Panel gray | `#F4F4F5` | Card / panel surfaces |
 | Paper | `#FFFFFF` | Page background |
 
-**Primary typeface:** `Poppins` (loaded 300–900 on visco.no; headings ship at
-weight **900**). **Body radius:** `4px` (sharp, technical — not rounded).
+**Primary typeface:** `Poppins` (300–900; headings at weight 700/900).
+**Body radius:** `4px` (sharp, technical — not rounded).
 
 > Anti-slop bans honored: no Inter, Roboto, Arial, or Space Grotesk anywhere.
-> Poppins is the genuine Visco brand face; a technical monospace (`IBM Plex
-> Mono`) carries code, tokens, and tabular/telemetry data.
+> A technical monospace (`IBM Plex Mono`) carries code, tokens, and
+> tabular/telemetry data.
 
 ---
 
@@ -41,46 +39,46 @@ modes are first-class.
 | Token | Hex | Role |
 | --- | --- | --- |
 | `--background` | `#FFFFFF` | App canvas |
-| `--foreground` | `#1A1A1A` | Primary text |
+| `--foreground` | `#18181B` | Primary text |
 | `--card` / `--popover` | `#FFFFFF` | Raised surfaces |
-| `--card-foreground` | `#1A1A1A` | Text on surfaces |
-| `--primary` | `#00AAB4` | Primary actions (Visco teal) |
-| `--primary-foreground` | `#FFFFFF` | Text on teal |
-| `--secondary` / `--muted` | `#F4F4F4` | Panels, quiet fills |
-| `--secondary-foreground` | `#212121` | Text on panels |
-| `--muted-foreground` | `#676767` | Secondary/steel text |
-| `--accent` | `#EEFBFA` | Hover tint / highlight |
-| `--accent-foreground` | `#007680` | Deep teal on tint |
+| `--card-foreground` | `#18181B` | Text on surfaces |
+| `--primary` | `#047857` | Primary actions (deep emerald) |
+| `--primary-foreground` | `#FFFFFF` | Text on emerald |
+| `--secondary` / `--muted` | `#F4F4F5` | Panels, quiet fills |
+| `--secondary-foreground` | `#27272A` | Text on panels |
+| `--muted-foreground` | `#71717A` | Secondary text |
+| `--accent` | `#ECFDF5` | Hover tint / highlight |
+| `--accent-foreground` | `#065F46` | Deep emerald on tint |
 | `--destructive` | `#D92D20` | Danger / errors |
-| `--border` | `#E4E4E4` | Hairlines |
-| `--input` | `#DADADA` | Field borders |
-| `--ring` | `#164FF9` | Focus ring (electric blue) |
+| `--border` | `#E4E4E7` | Hairlines |
+| `--input` | `#D4D4D8` | Field borders |
+| `--ring` | `#0284C7` | Focus ring (sky blue) |
 
 ### Dark mode
 | Token | Hex | Role |
 | --- | --- | --- |
-| `--background` | `#0A0A0A` | App canvas (Visco ink) |
-| `--foreground` | `#F5F5F5` | Primary text |
-| `--card` / `--popover` | `#141414` | Raised surfaces |
-| `--primary` | `#0CCFD3` | Primary actions (bright teal) |
-| `--primary-foreground` | `#04252A` | Ink text on bright teal |
-| `--secondary` / `--muted` | `#1C1C1C` | Panels, quiet fills |
-| `--muted-foreground` | `#A1A1A1` | Secondary/steel text |
-| `--accent` | `#0E2E31` | Hover tint (dark teal) |
-| `--accent-foreground` | `#7FE9F0` | Teal text on tint |
+| `--background` | `#09090B` | App canvas (ink) |
+| `--foreground` | `#FAFAFA` | Primary text |
+| `--card` / `--popover` | `#131316` | Raised surfaces |
+| `--primary` | `#34D399` | Primary actions (bright emerald) |
+| `--primary-foreground` | `#022C22` | Ink text on bright emerald |
+| `--secondary` / `--muted` | `#1C1C1F` | Panels, quiet fills |
+| `--muted-foreground` | `#A1A1AA` | Secondary text |
+| `--accent` | `#0B2A22` | Hover tint (dark emerald) |
+| `--accent-foreground` | `#6EE7B7` | Emerald text on tint |
 | `--destructive` | `#F0503C` | Danger / errors |
 | `--border` | `rgb(255 255 255 / 10%)` | Hairlines |
 | `--input` | `rgb(255 255 255 / 14%)` | Field borders |
-| `--ring` | `#2E6BFF` | Focus ring (bright blue) |
+| `--ring` | `#38BDF8` | Focus ring (bright sky blue) |
 
-### Chrome (sidebar / nav bar) — persistent Visco ink in BOTH modes
-`--sidebar #0A0A0A`, `--sidebar-foreground #F5F5F5`, `--sidebar-primary
-#0CCFD3`, `--sidebar-accent #1C1C1C`, `--sidebar-border rgb(255 255 255 / 10%)`,
-`--sidebar-ring #2E6BFF`. This mirrors visco.no's always-dark header/footer.
+### Chrome (sidebar / nav bar) — persistent ink in BOTH modes
+`--sidebar #09090B`, `--sidebar-foreground #FAFAFA`, `--sidebar-primary
+#34D399`, `--sidebar-accent #1C1C1F`, `--sidebar-border rgb(255 255 255 / 10%)`,
+`--sidebar-ring #38BDF8`. An always-dark header/sidebar frames the workspace.
 
-### Data / chart ramp (teal → blue, no rainbow)
-Light: `#00AAB4 · #0CCFD3 · #164FF9 · #007680 · #84E6FF`
-Dark: `#0CCFD3 · #14C4CE · #2E6BFF · #00AAB4 · #84E6FF`
+### Data / chart ramp (emerald → sky, no rainbow)
+Light: `#047857 · #10B981 · #0284C7 · #065F46 · #6EE7B7`
+Dark: `#34D399 · #10B981 · #38BDF8 · #059669 · #6EE7B7`
 
 ---
 
@@ -121,7 +119,7 @@ admin surfaces.
 
 ## 5. Radius Scale — sharp/technical (base `4px`)
 
-`--radius: 0.25rem` (4px, matches visco.no). Derived:
+`--radius: 0.25rem` (4px). Derived:
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -145,14 +143,14 @@ colored drop-shadows.
 
 ## 7. Interaction States (5-state contract)
 
-Every interactive control defines all five states with Visco brand colors:
+Every interactive control defines all five states with the brand colors:
 
 | State | Rule |
 | --- | --- |
 | **Default** | Semantic surface + foreground token |
-| **Hover** | Teal darken (light) / brighten (dark) via `color-mix`, or `accent` tint for quiet controls |
+| **Hover** | Emerald darken (light) / brighten (dark) via `color-mix`, or `accent` tint for quiet controls |
 | **Active** | One step darker/brighter than hover + `translate-y-px` press |
-| **Focus** | `focus-visible:ring-3 ring-ring/50` + `border-ring` (electric-blue ring — never removed) |
+| **Focus** | `focus-visible:ring-3 ring-ring/50` + `border-ring` (sky-blue ring — never removed) |
 | **Disabled** | `opacity-50` + `pointer-events-none` |
 
 Applied to `Button` variants (`default`, `outline`, `secondary`, `ghost`,

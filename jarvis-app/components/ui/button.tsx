@@ -8,7 +8,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // Visco teal — darkens on hover, darker on press (5-state contract).
+        // Emerald primary — darkens on hover, darker on press (5-state contract).
         default:
           "bg-primary text-primary-foreground hover:bg-[color-mix(in_oklch,var(--primary),#000_10%)] active:bg-[color-mix(in_oklch,var(--primary),#000_18%)] dark:hover:bg-[color-mix(in_oklch,var(--primary),#fff_10%)] dark:active:bg-[color-mix(in_oklch,var(--primary),#fff_18%)]",
         outline:

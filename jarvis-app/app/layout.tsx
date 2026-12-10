@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { Poppins, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
 
-// Poppins is Visco's genuine brand typeface (visco.no ships it 300–900, with
-// headings at weight 900). Exposed as --font-sans so the whole UI inherits it.
+// Poppins: geometric, legible UI typeface (300–900, headings at 700/900).
+// Exposed as --font-sans so the whole UI inherits it.
 const poppins = Poppins({
   variable: "--font-sans",
   subsets: ["latin"],

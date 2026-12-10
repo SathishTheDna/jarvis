@@ -1,12 +1,40 @@
 # Project Jarvis
 
-A **sovereign, local-first AI assistant** for personal use and enterprise deployment.
-All identity, metadata, files, and vector embeddings stay 100% local (Docker); only LLM inference and
-embeddings leave the machine (via OpenRouter through the Vercel AI SDK).
+A **self-hosted AI knowledge assistant** for companies. Employees ask questions in a chat, and Jarvis
+answers from the company's own documents and the web. Company data stays on its own servers, and IT
+manages role-based access from a central dashboard.
 
-Built on the **Model Context Protocol (MCP)**: a Next.js MCP Host with streaming chat, self-hosted
-Supabase (auth + mandatory MFA + RBAC), and independent MCP servers — including a default
-SearXNG-backed **Web Search** server.
+> **Status:** Phase 1 working prototype, built solo over a weekend.
+>
+> **License:** All rights reserved. This repository is public for viewing only (see [License](#license)).
+
+<!-- Screenshot: add a picture of the chat and the admin dashboard here. -->
+
+## Why I built it
+
+Company knowledge is spread across documents, code and notes, and finding an answer often takes
+longer than it should. Cloud assistants such as Microsoft 365 Copilot can help, but connecting them
+to company data needs an extra paid license for every user, and the data runs on the vendor's cloud
+and terms. Jarvis explores the alternative: an AI assistant the company runs and controls itself,
+built to grow one connector at a time.
+
+## How it works
+
+- **Next.js MCP Host:** a full-stack Next.js app with streaming chat, built on the
+  **Model Context Protocol (MCP)**. Every capability runs as its own MCP server, so adding a new
+  knowledge source means adding a server, not changing the app.
+- **Provider-agnostic AI:** the **Vercel AI SDK** gives one API for chat and embeddings. The
+  prototype uses **OpenRouter** with zero-data-retention routing. The plan is to replace it with an
+  inference endpoint the company hosts itself, so no data leaves at all.
+- **Self-hosted Supabase:** sign-in with mandatory MFA, PostgreSQL with Row Level Security, and
+  **pgvector** for embeddings, all in Docker.
+- **MCP servers:**
+  - **File Knowledge:** watches connected folders, reads PDF, Word, Excel and PowerPoint files, and
+    keeps their embeddings in sync for retrieval-augmented generation (RAG).
+  - **Web Search:** self-hosted SearXNG search and page reading.
+
+Built with GitHub Copilot in VS Code. The architecture, security and design decisions are my own, and
+each step was tested before moving on.
 
 ## Documentation
 
@@ -50,4 +78,7 @@ time** per [docs/implementation-steps.md](docs/implementation-steps.md); see
 
 ## License
 
-See [LICENSE](LICENSE).
+Copyright © 2026 Sathish Raja Bommannan. **All rights reserved.**
+
+This repository is public for viewing and evaluation only. You may not use, copy, modify, distribute
+or deploy it without written permission. See [LICENSE](LICENSE) for the full terms.
